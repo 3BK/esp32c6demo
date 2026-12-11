@@ -1,5 +1,5 @@
 {
-  "contractVersion": "3.0.0",
+  "contractVersion": "4.0.0",
   "targetDevice": "esp32c6-devkitc-1-n8",
   "advertisedName": "ESP32C6-PROV",
   "serviceUuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b",
@@ -16,19 +16,58 @@
       "maxMs": 900000,
       "rule": "after maxFailures consecutive connections that end without an encrypted, authenticated link, advertising stops for baseMs; each further lock-out doubles up to maxMs; a secure pairing resets the counters; a reboot clears them"
     },
-    "cnsaNote": "BLE pairing uses P-256 and 128-bit AES and cannot meet CNSA 1.0; see docs/CNSA-ALIGNMENT.md"
+    "cnsaNote": "BLE pairing uses P-256 and 128-bit AES and cannot meet CNSA 1.0; the enterprise private key and its passphrase cross this link; see docs/CNSA-ALIGNMENT.md (G2) and docs/ENTERPRISE-WIFI.md"
   },
   "provisioning": {
     "writeOnce": true,
     "model": "stage in RAM, then one validated, persisted commit that locks the device",
-    "requiredFields": ["wifi_ssid", "wifi_password", "telemetry_url"],
+    "requiredFields": {
+      "wpa3": ["wifi_ssid", "wifi_password", "telemetry_url"],
+      "wpa2": ["wifi_ssid", "wifi_password", "telemetry_url"],
+      "wpa3-enterprise": ["wifi_ssid", "wifi_identity", "enterprise_chain", "enterprise_key", "enterprise_key_passphrase", "telemetry_url"],
+      "wpa2-enterprise": ["wifi_ssid", "wifi_identity", "enterprise_chain", "enterprise_key", "enterprise_key_passphrase", "telemetry_url"]
+    },
     "optionalFields": ["wifi_mode"],
     "defaultWifiMode": "wpa3",
+    "credentialConsistency": "a Wi-Fi passphrase may not be staged with an enterprise mode, and enterprise credentials may not be staged with a personal mode; checked at commit and shown in the status as credential-mix",
     "commitCharacteristic": "provisioning_commit",
     "stagedValuesClearedOnConnectionChange": true,
     "afterCommit": "every write is rejected; BLE advertising stops; any BLE connection is terminated",
     "changeRequires": "physical factory reset: hold the BOOT button (GPIO9) for 10 s while running",
     "states": ["unprovisioned", "locked", "fault"]
+  },
+  "enterprise": {
+    "eapMethod": "EAP-TLS",
+    "modes": {
+      "wpa2-enterprise": "WPA2-Enterprise with EAP-TLS",
+      "wpa3-enterprise": "WPA3-Enterprise 192-bit (Suite-B): GCMP-256, BIP-256, protected management frames required, EAP-TLS with P-384 credentials"
+    },
+    "identity": {
+      "maxBytes": 64,
+      "charset": "printable ASCII without spaces"
+    },
+    "chain": {
+      "format": "PEM, leaf certificate first, then its issuing CA certificates, each issued by the next",
+      "minCertificates": 2,
+      "maxCertificates": 6,
+      "maxBytes": 6144,
+      "publicKey": "EC P-384 (secp384r1)",
+      "signature": "ecdsa-with-SHA384",
+      "use": "the whole chain is the client certificate; every certificate after the first is a trust anchor for the RADIUS server certificate"
+    },
+    "key": {
+      "format": "PKCS#8 EncryptedPrivateKeyInfo as one PEM block labelled ENCRYPTED PRIVATE KEY",
+      "maxBytes": 2048,
+      "protection": "PBES2 with PBKDF2 (HMAC-SHA-384 or HMAC-SHA-512, at least 1000 iterations) and AES-256-CBC"
+    },
+    "keyPassphrase": {
+      "minBytes": 8,
+      "maxBytes": 128,
+      "charset": "printable ASCII"
+    },
+    "upload": "the chain and the key are appended chunk by chunk, each write at most writeMaxBytes; an empty write clears the value; the content is validated as a whole at commit",
+    "notVerifiedOnTheDevice": "that the passphrase is correct and that the key belongs to the leaf certificate; check both before the upload with scripts/check_enterprise_credentials.py",
+    "serverCertificateValidity": "not enforced: there is no trusted time before the association (docs/SECURITY-AND-COMPLIANCE.md, R28)"
   },
   "attErrors": {
     "writeNotPermitted": 3,
@@ -50,7 +89,20 @@
     "urlAuthority": 139,
     "incomplete": 140,
     "badCommand": 141,
-    "persistFailed": 142
+    "persistFailed": 142,
+    "identityInvalid": 143,
+    "pemFormat": 144,
+    "chainTooLarge": 145,
+    "keyTooLarge": 146,
+    "chainTooShort": 147,
+    "chainInvalid": 148,
+    "chainOrder": 149,
+    "certNotP384": 150,
+    "certSignature": 151,
+    "keyInvalid": 152,
+    "keyProtection": 153,
+    "keyPassphrase": 154,
+    "credentialMix": 155
   },
   "indicator": {
     "gpio": 10,
@@ -65,6 +117,14 @@
     "passphraseHexBytes": 64,
     "telemetryUrlMaxBytes": 255,
     "writeMaxBytes": 512,
+    "identityMaxBytes": 64,
+    "enterpriseChainMaxBytes": 6144,
+    "enterpriseKeyMaxBytes": 2048,
+    "enterpriseMaxCertificates": 6,
+    "enterpriseMinCertificates": 2,
+    "keyPassphraseMinBytes": 8,
+    "keyPassphraseMaxBytes": 128,
+    "pbkdf2MinIterations": 1000,
     "factoryResetHoldMs": 10000
   },
   "nvsPersistence": {
@@ -74,6 +134,10 @@
       "password": "wifi_pass",
       "mode": "wifi_mode",
       "telemetryUrl": "telem_url",
+      "identity": "wifi_ident",
+      "chain": "ent_chain",
+      "key": "ent_key",
+      "keyPassphrase": "ent_kpass",
       "provisioned": "prov_done"
     }
   },
@@ -92,7 +156,7 @@
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "normalization": "trim_crlf_only",
-      "validation": "8-63 printable ASCII characters; 64 hex digits only in wpa2 mode; empty rejected"
+      "validation": "personal modes only: 8-63 printable ASCII characters; 64 hex digits only in wpa2 mode; empty rejected"
     },
     {
       "name": "wifi_mode",
@@ -100,9 +164,9 @@
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "normalization": "trim_whitespace, case-insensitive",
-      "allowedValues": ["wpa3", "wpa2"],
+      "allowedValues": ["wpa3", "wpa2", "wpa3-enterprise", "wpa2-enterprise"],
       "default": "wpa3",
-      "validation": "wpa3 = WPA3-Personal (SAE) minimum; wpa2 = WPA2-Personal minimum"
+      "validation": "wpa3 = WPA3-Personal (SAE) minimum; wpa2 = WPA2-Personal minimum; wpa3-enterprise = WPA3-Enterprise 192-bit with EAP-TLS; wpa2-enterprise = WPA2-Enterprise with EAP-TLS"
     },
     {
       "name": "telemetry_url",
@@ -113,12 +177,44 @@
       "validation": "https:// URL, at most 255 printable ASCII bytes, no embedded credentials; empty clears the staged value"
     },
     {
+      "name": "wifi_identity",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ae",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "utf-8",
+      "normalization": "trim_whitespace",
+      "validation": "enterprise modes only: 1-64 printable ASCII characters without spaces; empty clears the staged value"
+    },
+    {
+      "name": "enterprise_chain",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26af",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "ascii PEM text, appended chunk by chunk",
+      "normalization": "line ends, blank lines and surrounding white space are normalised at commit",
+      "validation": "enterprise modes only: each write at most 512 bytes of printable ASCII or white space; the total at most 6144 bytes; an empty write clears the value; the whole chain is validated at commit"
+    },
+    {
+      "name": "enterprise_key",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26b0",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "ascii PEM text, appended chunk by chunk",
+      "normalization": "line ends, blank lines and surrounding white space are normalised at commit",
+      "validation": "enterprise modes only: each write at most 512 bytes of printable ASCII or white space; the total at most 2048 bytes; an empty write clears the value; one ENCRYPTED PRIVATE KEY block protected as described under enterprise.key"
+    },
+    {
+      "name": "enterprise_key_passphrase",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26b1",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "utf-8",
+      "normalization": "trim_crlf_only",
+      "validation": "enterprise modes only: 8-128 printable ASCII characters; an empty write clears the staged value"
+    },
+    {
       "name": "provisioning_commit",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ad",
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "commandValue": "commit",
-      "validation": "exact payload only; requires SSID, passphrase and URL to be staged in the same connection; validates all fields together, persists, verifies by read-back, then locks"
+      "validation": "exact payload only; requires every field of the staged mode to be staged in the same connection; validates all fields together, persists, verifies by read-back, then locks"
     },
     {
       "name": "wifi_status",
