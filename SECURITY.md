@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.3.x | yes |
-| 0.2.x | no (superseded by 0.3.0) |
+| 0.4.x | yes |
+| 0.3.x | no (superseded by 0.4.0: configuration was changeable after first use) |
+| 0.2.x | no |
 | 0.1.x | no (see docs/REVIEW-FINDINGS.md) |
 
 ## Reporting a vulnerability
@@ -23,4 +24,5 @@ Response targets and disclosure timelines: **[repository owner to define]**.
 ## Scope notes
 
 This is demo firmware. Known limitations and hardening guidance are in
-[docs/SECURITY-AND-COMPLIANCE.md](docs/SECURITY-AND-COMPLIANCE.md).
+[docs/SECURITY-AND-COMPLIANCE.md](docs/SECURITY-AND-COMPLIANCE.md); cryptographic gaps against CNSA are in
+[docs/CNSA-ALIGNMENT.md](docs/CNSA-ALIGNMENT.md).
