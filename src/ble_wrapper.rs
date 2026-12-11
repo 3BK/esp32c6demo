@@ -11,13 +11,13 @@ use anyhow::Result;
 use esp32_nimble::enums::{AuthReq, SecurityIOCap};
 use esp32_nimble::utilities::mutex::Mutex as NimbleMutex;
 use esp32_nimble::{
-    uuid128, BLEAdvertisementData, BLECharacteristic, BLEDevice, BleUuid, NimbleProperties,
+    BLEAdvertisementData, BLECharacteristic, BLEDevice, BleUuid, NimbleProperties, uuid128,
 };
 
 use esp32c6_freertos_demo::contract::ADVERTISED_NAME;
 use esp32c6_freertos_demo::gatt::{Characteristic, LinkSecurity};
 
-use crate::ble_common::{announce_passkey, BleContext, BleTransport};
+use crate::ble_common::{BleContext, BleTransport, announce_passkey};
 use crate::platform;
 
 /// LE Secure Connections pairing produces a 128-bit key; legacy pairing is disabled in
@@ -103,9 +103,10 @@ impl WrapperBle {
         let service = server.create_service(service_uuid());
         let mut status = None;
         for characteristic in Characteristic::ALL {
-            let created = service
-                .lock()
-                .create_characteristic(characteristic_uuid(characteristic), properties(characteristic));
+            let created = service.lock().create_characteristic(
+                characteristic_uuid(characteristic),
+                properties(characteristic),
+            );
             if characteristic == Characteristic::Status {
                 created.lock().set_value(initial_status.as_bytes());
                 status = Some(created);
@@ -136,7 +137,9 @@ impl WrapperBle {
                 .name(ADVERTISED_NAME)
                 .add_service_uuid(service_uuid()),
         )?;
-        log::info!("BLE service registered (esp32-nimble adapter); advertising is controlled by the main loop");
+        log::info!(
+            "BLE service registered (esp32-nimble adapter); advertising is controlled by the main loop"
+        );
         Ok(Self {
             status,
             last_status: String::new(),
