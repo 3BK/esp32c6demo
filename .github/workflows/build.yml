@@ -75,7 +75,7 @@ jobs:
             libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@nightly-2026-09-15
         with:
           components: rust-src
 
@@ -92,7 +92,7 @@ jobs:
           rustc --version
           rustup toolchain list
           env | grep -E 'RUST|ESP|IDF|CARGO' || true
-          cargo +nightly build \
+          cargo +nightly-2026-09-15 build \
             -Z build-std=std,panic_abort \
             --target riscv32imac-esp-espidf \
             --release
