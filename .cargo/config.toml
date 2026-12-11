@@ -4,6 +4,7 @@ target = "riscv32imac-esp-espidf"
 [target.riscv32imac-esp-espidf]
 runner = "espflash flash --monitor"
 rustflags = ["-C", "default-linker-libraries"]
+linker = "riscv32-esp-elf-gcc"
 
 [env]
 MCU = "esp32c6"
