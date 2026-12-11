@@ -282,6 +282,10 @@ jobs:
           advise "CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y"
           advise "CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y"
           advise "CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y"
+          advise "CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=y"
+          advise "CONFIG_ESP_WIFI_GCMP_SUPPORT=y"
+          advise "CONFIG_ESP_WIFI_SUITE_B_192=y"
+          advise "CONFIG_ESP_TASK_WDT_TIMEOUT_S=20"
           advise "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y"
           exit "$fail"
 
