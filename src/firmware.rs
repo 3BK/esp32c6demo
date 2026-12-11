@@ -6,11 +6,11 @@
 //! tested on the host. BLE is reached only through the [`BleTransport`] interface, so the adapter
 //! (`ble_wrapper.rs` or `ble_idf.rs`) can be replaced without touching this file.
 
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use embedded_svc::http::client::Client;
 use embedded_svc::io::Write;
 use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration};
@@ -29,7 +29,9 @@ use esp32c6_freertos_demo::contract::{
 };
 use esp32c6_freertos_demo::guard::{Backoff, PairingGuard};
 use esp32c6_freertos_demo::reset::HoldTimer;
-use esp32c6_freertos_demo::status::{format_status, indicator_level, select_security, WifiSecurity};
+use esp32c6_freertos_demo::status::{
+    WifiSecurity, format_status, indicator_level, select_security,
+};
 use esp32c6_freertos_demo::telemetry::{
     build_telemetry_payload, is_success_status, redact_url, should_post_telemetry,
 };
@@ -39,9 +41,9 @@ use crate::ble_idf::IdfBle as Ble;
 #[cfg(not(feature = "ble-idf"))]
 use crate::ble_wrapper::WrapperBle as Ble;
 
-use crate::ble_common::{lock_prov, BleContext, BleTransport, SharedGuard, SharedProvisioning};
+use crate::ble_common::{BleContext, BleTransport, SharedGuard, SharedProvisioning, lock_prov};
 use crate::platform;
-use crate::storage::{load_provisioning, NvsPartition};
+use crate::storage::{NvsPartition, load_provisioning};
 
 const WORKER_STACK_BYTES: usize = 8192;
 const HMI_STACK_BYTES: usize = 4096;
@@ -67,7 +69,9 @@ fn factory_reset(state: &SharedProvisioning) {
     {
         let mut provisioning = lock_prov(state);
         if let Err(code) = platform::erase_nvs() {
-            log::error!("Factory reset failed: nvs_flash_erase returned {code}; nothing was changed");
+            log::error!(
+                "Factory reset failed: nvs_flash_erase returned {code}; nothing was changed"
+            );
             return;
         }
         provisioning.wipe();
@@ -109,7 +113,10 @@ fn spawn_hmi(state: SharedProvisioning, epoch: Instant) -> Result<()> {
                 let uptime_ms = u64::try_from(now.duration_since(epoch).as_millis()).unwrap_or(0);
 
                 let provisioning_state = lock_prov(&state).state();
-                platform::gpio_write(INDICATOR_GPIO, indicator_level(provisioning_state, uptime_ms));
+                platform::gpio_write(
+                    INDICATOR_GPIO,
+                    indicator_level(provisioning_state, uptime_ms),
+                );
 
                 // Pressed = low.
                 let pressed = !platform::gpio_read(RESET_BUTTON_GPIO);
@@ -156,7 +163,11 @@ fn start_wifi(wifi: &mut WifiDriver, config: &DeviceConfig) -> Result<()> {
         channel: None,
         ..Default::default()
     });
-    log::info!("Starting Wi-Fi: SSID '{}', security {:?}", config.ssid, security);
+    log::info!(
+        "Starting Wi-Fi: SSID '{}', security {:?}",
+        config.ssid,
+        security
+    );
     wifi.set_configuration(&wifi_config)?;
     wifi.start()?;
     Ok(())
@@ -183,7 +194,10 @@ fn supervise_wifi(
     if !backoff.ready(now_ms) {
         return (false, None);
     }
-    log::warn!("Wi-Fi disconnected; attempting to connect to '{}'...", config.ssid);
+    log::warn!(
+        "Wi-Fi disconnected; attempting to connect to '{}'...",
+        config.ssid
+    );
     let attempt = wifi.connect().and_then(|()| wifi.wait_netif_up());
     match attempt {
         Ok(()) => {
@@ -199,7 +213,10 @@ fn supervise_wifi(
         }
         Err(err) => {
             let delay_ms = backoff.on_failure(now_ms);
-            log::warn!("Wi-Fi connect failed ({err:?}); next attempt in {} s", delay_ms / 1000);
+            log::warn!(
+                "Wi-Fi connect failed ({err:?}); next attempt in {} s",
+                delay_ms / 1000
+            );
             (false, None)
         }
     }
@@ -236,7 +253,10 @@ fn post_telemetry(url: &str, tick: u32) -> Result<()> {
     request.flush()?;
     let response = request.submit()?;
     let status = response.status();
-    log::info!("HTTP POST to {} (tick #{tick}) -> status {status}", redact_url(url));
+    log::info!(
+        "HTTP POST to {} (tick #{tick}) -> status {status}",
+        redact_url(url)
+    );
     if is_success_status(status) {
         Ok(())
     } else {
@@ -331,7 +351,11 @@ pub fn run() -> Result<()> {
             link_connected = false;
             link_ip = None;
         }
-        let status = format_status(&lock_prov(&provisioning), link_connected, link_ip.as_deref());
+        let status = format_status(
+            &lock_prov(&provisioning),
+            link_connected,
+            link_ip.as_deref(),
+        );
         ble.set_status(&status);
 
         if !loop_count.is_multiple_of(SERVICE_EVERY_N_LOOPS) {
