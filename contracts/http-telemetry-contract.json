@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ESP32-C6 Telemetry POST Payload",
-  "contractVersion": "1.2.0",
+  "contractVersion": "1.3.0",
   "transport": {
     "method": "POST",
     "scheme": "https",
@@ -10,7 +10,8 @@
     "contentType": "application/json",
     "requiresContentLength": true,
     "timeoutSeconds": 10,
-    "successStatus": "2xx"
+    "successStatus": "2xx",
+    "redirectPolicy": "the collector must not answer with redirects; whether the HTTP client follows a redirect (including to a different host or to http) was not verified and is tested by HAT-5"
   },
   "collectorTlsPolicy": {
     "profile": "CNSA 1.0 (RFC 9151) as far as the platform allows; see docs/CNSA-ALIGNMENT.md",

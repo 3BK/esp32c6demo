@@ -1,13 +1,21 @@
 {
-  "contractVersion": "2.0.0",
+  "contractVersion": "3.0.0",
   "targetDevice": "esp32c6-devkitc-1-n8",
   "advertisedName": "ESP32C6-PROV",
   "serviceUuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b",
   "security": {
-    "pairing": "LE Secure Connections, MITM protected, bonded",
+    "pairing": "LE Secure Connections, MITM protected, not bonded",
     "ioCapability": "DisplayOnly",
-    "passkey": "6 digits, random on every boot, printed on the serial console only",
-    "linkRequirement": "encrypted and authenticated",
+    "passkey": "6 digits, printed on the serial console only; new at every boot and after every pairing lock-out (esp32-nimble adapter), or for every pairing attempt (raw NimBLE adapter)",
+    "bonding": false,
+    "linkRequirement": "encrypted and authenticated, key of at least 16 bytes; checked by the firmware as well as by attribute permissions",
+    "maxConnections": 1,
+    "pairingLockout": {
+      "maxFailures": 5,
+      "baseMs": 60000,
+      "maxMs": 900000,
+      "rule": "after maxFailures consecutive connections that end without an encrypted, authenticated link, advertising stops for baseMs; each further lock-out doubles up to maxMs; a secure pairing resets the counters; a reboot clears them"
+    },
     "cnsaNote": "BLE pairing uses P-256 and 128-bit AES and cannot meet CNSA 1.0; see docs/CNSA-ALIGNMENT.md"
   },
   "provisioning": {
@@ -17,9 +25,38 @@
     "optionalFields": ["wifi_mode"],
     "defaultWifiMode": "wpa3",
     "commitCharacteristic": "provisioning_commit",
-    "afterCommit": "every write is rejected; BLE advertising stops",
+    "stagedValuesClearedOnConnectionChange": true,
+    "afterCommit": "every write is rejected; BLE advertising stops; any BLE connection is terminated",
     "changeRequires": "physical factory reset: hold the BOOT button (GPIO9) for 10 s while running",
     "states": ["unprovisioned", "locked", "fault"]
+  },
+  "attErrors": {
+    "writeNotPermitted": 3,
+    "insufficientAuthentication": 5,
+    "invalidValueLength": 13,
+    "unlikelyError": 14,
+    "insufficientEncryption": 15,
+    "notUtf8": 128,
+    "ssidTooLong": 129,
+    "controlCharacter": 130,
+    "passphraseLength": 131,
+    "passphraseCharacters": 132,
+    "wpa3Passphrase": 133,
+    "modeInvalid": 134,
+    "urlTooLong": 135,
+    "urlInvalidCharacter": 136,
+    "urlScheme": 137,
+    "urlCredentials": 138,
+    "urlAuthority": 139,
+    "incomplete": 140,
+    "badCommand": 141,
+    "persistFailed": 142
+  },
+  "indicator": {
+    "gpio": 10,
+    "unprovisionedHalfPeriodMs": 250,
+    "lockedHalfPeriodMs": 1000,
+    "faultHalfPeriodMs": 100
   },
   "limits": {
     "ssidMaxBytes": 32,
@@ -81,7 +118,7 @@
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "commandValue": "commit",
-      "validation": "exact payload only; requires SSID, passphrase and URL to be staged; validates all fields together, persists, then locks"
+      "validation": "exact payload only; requires SSID, passphrase and URL to be staged in the same connection; validates all fields together, persists, verifies by read-back, then locks"
     },
     {
       "name": "wifi_status",
@@ -89,7 +126,9 @@
       "properties": ["READ", "READ_ENC", "READ_AUTHEN", "NOTIFY"],
       "encoding": "utf-8",
       "allowedValues": [
-        "unprovisioned",
+        "unprovisioned:ready",
+        "unprovisioned:missing:<fields>",
+        "unprovisioned:invalid:<reason>",
         "fault",
         "disconnected",
         "connecting:<ssid>",
