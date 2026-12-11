@@ -3,6 +3,7 @@ use core::convert::TryInto;
 use embedded_svc::http::client::Client;
 use embedded_svc::io::Write;
 use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration};
+use esp32_nimble::utilities::Mutex as NimbleMutex;
 use esp32_nimble::{uuid128, BLEAdvertisementData, BLECharacteristic, BLEDevice, NimbleProperties};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
@@ -42,7 +43,7 @@ const PASS_CHAR_UUID: &str = "beb5483e-36e1-4688-b7f5-ea07361b26a9";
 const URL_CHAR_UUID: &str = "beb5483e-36e1-4688-b7f5-ea07361b26aa";
 const STATUS_CHAR_UUID: &str = "beb5483e-36e1-4688-b7f5-ea07361b26ab";
 
-type SharedStatusChar = Arc<Mutex<BLECharacteristic>>;
+type SharedStatusChar = Arc<NimbleMutex<BLECharacteristic>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RuntimeConfig {
@@ -91,7 +92,7 @@ fn build_telemetry_payload(device: &str, tick: u32) -> String {
 }
 
 fn load_or_init_config(nvs_partition: EspNvsPartition<NvsDefault>) -> Result<RuntimeConfig> {
-    let mut nvs = EspNvs::new(nvs_partition, NVS_NAMESPACE, true)?;
+    let nvs = EspNvs::new(nvs_partition, NVS_NAMESPACE, true)?;
 
     let mut ssid_buf = [0u8; 64];
     let mut pass_buf = [0u8; 128];
@@ -140,7 +141,7 @@ fn save_config_to_nvs(
     nvs_partition: &EspNvsPartition<NvsDefault>,
     cfg: &RuntimeConfig,
 ) -> Result<()> {
-    let mut nvs = EspNvs::new(nvs_partition.clone(), NVS_NAMESPACE, true)?;
+    let nvs = EspNvs::new(nvs_partition.clone(), NVS_NAMESPACE, true)?;
     nvs.set_str(KEY_WIFI_SSID, &cfg.ssid)?;
     nvs.set_str(KEY_WIFI_PASS, &cfg.password)?;
     nvs.set_str(KEY_TELEMETRY_URL, &cfg.telemetry_url)?;
@@ -171,13 +172,14 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
     let server = ble_device.get_server();
 
     server.on_connect(|_server, desc| {
-        log::info!("BLE client connected: {:?}", desc.addr());
+        log::info!("BLE client connected: {:?}", desc.address());
     });
 
-    server.on_disconnect(|_server, desc, reason| {
+    server.on_disconnect(|desc, reason| {
         log::info!(
-            "BLE client disconnected ({:?}, reason={reason:?}); advertising continues",
-            desc.addr()
+            "BLE client disconnected ({:?}, reason={:?}); advertising continues",
+            desc.address(),
+            reason
         );
     });
 
@@ -271,7 +273,7 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
             NimbleProperties::READ | NimbleProperties::NOTIFY,
         );
         ch.lock().set_value(b"disconnected");
-        ch
+        ch // or Arc::new(ch) if `ch` is not already wrapped in `Arc`
     };
 
     let adv = ble_device.get_advertising();
