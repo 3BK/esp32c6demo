@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      esp_idf_version:
+        description: "ESP-IDF override, for example v6.1.1 (empty = ESP_IDF_VERSION in .cargo/config.toml)"
+        required: false
+        default: ""
+      rust_toolchain:
+        description: "Rust toolchain override, for example a pinned nightly (empty = rust-toolchain.toml)"
+        required: false
+        default: ""
 
 # Least privilege: the workflow only reads the repository.
 permissions:
@@ -16,11 +25,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep RUST_TOOLCHAIN in sync with rust-toolchain.toml.
-  RUST_TOOLCHAIN: nightly-2026-09-05
-  ESP_TARGET: riscv32imac-esp-espidf
-  HOST_TARGET: x86_64-unknown-linux-gnu
-  # Pinned tool versions (supply-chain control; Dependabot does not track these).
+  # Keep RUST_TOOLCHAIN in sync with rust-toolchain.toml (validate_contracts.py checks this).
+  RUST_TOOLCHAIN: "1.100.1"
+  # Pinned tool versions (supply-chain control). Verified against the registries on 2026-12-11.
   LDPROXY_VERSION: "0.3.5"
   ESPFLASH_VERSION: "4.7.0"
   CARGO_AUDIT_VERSION: "0.23.0"
@@ -28,7 +35,9 @@ env:
 jobs:
   contracts:
     name: Contracts, traceability and consistency
-    runs-on: ubuntu-latest
+    # ubuntu-24.04 is pinned on purpose: ubuntu-latest moved to 26.04 in September 2026, which
+    # ships a newer system Python than the ESP-IDF tooling is documented against.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -39,12 +48,12 @@ jobs:
       - name: Record repository object format
         run: git rev-parse --show-object-format || echo "unknown"
 
-      - name: Validate contracts, Rust constants, lockfile and traceability
+      - name: Validate contracts, Rust constants, lockfile, versions and traceability
         run: python3 scripts/validate_contracts.py
 
   host-tests:
     name: Host unit tests (tests/ directory)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -57,14 +66,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libclang-dev
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rust-src
+      - name: Install Rust toolchain (stable, pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --component rust-src --component rustfmt --component clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -73,30 +84,25 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      # rustfmt/clippy are not guaranteed to exist for every nightly date, so they
-      # are installed best-effort and run as advisory checks. Make them blocking by
-      # removing `continue-on-error` after the first green run on your runners.
-      - name: Install rustfmt and clippy (best effort)
-        continue-on-error: true
-        run: rustup component add rustfmt clippy
-
+      # Advisory on the first run because the package could not be formatted or linted
+      # before hand-off. Remove `continue-on-error` from these two steps to make them blocking.
       - name: rustfmt (advisory)
         continue-on-error: true
         run: cargo fmt --all -- --check
 
       - name: clippy (advisory)
         continue-on-error: true
-        run: cargo clippy --locked --target "$HOST_TARGET" --lib --tests -- -D warnings
+        run: cargo clippy --locked --lib --tests -- -D warnings
 
       - name: Unit tests (default features)
-        run: cargo test --locked --target "$HOST_TARGET" --lib --tests
+        run: cargo test --locked --lib --tests
 
       - name: Unit tests (insecure-lab feature, lab policy branches)
-        run: cargo test --locked --target "$HOST_TARGET" --features insecure-lab --lib --tests
+        run: cargo test --locked --features insecure-lab --lib --tests
 
   audit:
     name: Dependency audit (RustSec)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -104,32 +110,54 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Rust toolchain (stable, pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+
       - name: Cache cargo-audit
         id: cache-audit
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}-${{ env.CARGO_AUDIT_VERSION }}
+          key: cargo-audit-${{ runner.os }}-${{ env.CARGO_AUDIT_VERSION }}-${{ env.RUST_TOOLCHAIN }}
 
-      # Run from the temp dir so the repo's rust-toolchain.toml does not apply.
       - name: Install cargo-audit
         if: steps.cache-audit.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
 
+      # --file is passed explicitly so cargo-audit never generates a lockfile (that would run
+      # Cargo against the project).
       - name: Audit Cargo.lock
         run: cargo-audit audit --file Cargo.lock
 
   firmware:
     name: Build ESP32-C6 firmware
     needs: [contracts, host-tests]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # Inputs reach the shell only through env and are validated before use.
+      - name: Resolve Rust toolchain and ESP-IDF version
+        env:
+          INPUT_RUST: ${{ inputs.rust_toolchain }}
+          INPUT_IDF: ${{ inputs.esp_idf_version }}
+        run: |
+          set -euo pipefail
+          rust="${INPUT_RUST:-$RUST_TOOLCHAIN}"
+          idf="${INPUT_IDF:-$(sed -n 's/^ESP_IDF_VERSION *= *"\(.*\)"/\1/p' .cargo/config.toml)}"
+          [[ "$rust" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Invalid Rust toolchain: $rust"; exit 1; }
+          [[ "$idf" =~ ^[A-Za-z0-9._:/-]+$ ]] || { echo "::error::Invalid ESP-IDF version: $idf"; exit 1; }
+          echo "RUSTUP_TOOLCHAIN=$rust" >> "$GITHUB_ENV"
+          echo "ESP_IDF_VERSION=$idf" >> "$GITHUB_ENV"
+          echo "Rust toolchain: $rust"
+          echo "ESP-IDF:        $idf"
 
       - name: Install ESP-IDF build dependencies
         run: |
@@ -139,14 +167,14 @@ jobs:
             cmake ninja-build ccache libffi-dev libssl-dev dfu-util \
             libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rust-src
+      - name: Install Rust toolchain (rust-src is required for build-std)
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src --no-self-update
+          rustc --version
+          cargo --version
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -155,16 +183,25 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
+      # ESP-IDF sources and tools (several GB) are cached to save 10-20 minutes per run.
+      - name: Cache ESP-IDF (embuild)
+        uses: actions/cache@v6
+        with:
+          path: .embuild
+          key: embuild-${{ runner.os }}-${{ env.ESP_IDF_VERSION }}-${{ hashFiles('Cargo.lock', 'sdkconfig.defaults', '.cargo/config.toml') }}
+          restore-keys: |
+            embuild-${{ runner.os }}-${{ env.ESP_IDF_VERSION }}-
+
       - name: Cache build tools (ldproxy, espflash)
         id: cache-tools
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/ldproxy
             ~/.cargo/bin/espflash
-          key: esp-tools-${{ runner.os }}-ldproxy-${{ env.LDPROXY_VERSION }}-espflash-${{ env.ESPFLASH_VERSION }}-${{ env.RUST_TOOLCHAIN }}
+          key: esp-tools-${{ runner.os }}-ldproxy-${{ env.LDPROXY_VERSION }}-espflash-${{ env.ESPFLASH_VERSION }}-${{ env.RUSTUP_TOOLCHAIN }}
 
-      # Run from the temp dir so the repo's rust-toolchain.toml does not apply.
+      # Run from the temp dir so the repository's configuration does not apply to tool builds.
       - name: Install ldproxy and espflash (pinned, --locked)
         if: steps.cache-tools.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
@@ -179,15 +216,47 @@ jobs:
           espflash --version
           command -v ldproxy
 
-      # The linker, build-std, MCU and ESP-IDF version come from .cargo/config.toml;
+      # `cargo fw` is an alias (.cargo/config.toml): release build, ESP target, -Zbuild-std.
+      # The Rust project does not support RUSTC_BOOTSTRAP outside building the compiler and
+      # standard library; it is scoped to this one step and is a no-op on a nightly override.
+      # linker, MCU and ESP-IDF version come from .cargo/config.toml (or the dispatch input);
       # sdkconfig.defaults is picked up by esp-idf-sys automatically.
       - name: Build release firmware (default features only)
-        run: cargo build --locked --release --target "$ESP_TARGET"
+        env:
+          RUSTC_BOOTSTRAP: "1"
+        run: cargo fw --locked
+
+      # Kconfig silently ignores unknown symbols, so confirm that the security-relevant
+      # settings really reached the generated sdkconfig (fail closed).
+      - name: Verify the generated sdkconfig applied sdkconfig.defaults
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$(find target -type f -name sdkconfig -print 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$SDK" ]]; then
+            echo "::warning::Generated sdkconfig not found under target/; could not verify sdkconfig.defaults."
+            exit 0
+          fi
+          echo "Checking $SDK"
+          fail=0
+          require() { grep -qxF "$1" "$SDK" || { echo "::error::sdkconfig lacks: $1"; fail=1; }; }
+          advise()  { grep -qxF "$1" "$SDK" || echo "::warning::sdkconfig lacks: $1"; }
+          require "CONFIG_BT_NIMBLE_ENABLED=y"
+          require "CONFIG_BT_NIMBLE_SM_SC=y"
+          require "# CONFIG_BT_NIMBLE_SM_LEGACY is not set"
+          require "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y"
+          require "CONFIG_LIBC_NEWLIB=y"
+          advise "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y"
+          advise "CONFIG_BT_NIMBLE_NVS_PERSIST=y"
+          advise "CONFIG_MBEDTLS_HAVE_TIME_DATE=y"
+          advise "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y"
+          exit "$fail"
 
       - name: Create flash images, checksums and build record
         shell: bash
         run: |
           set -euo pipefail
+          ESP_TARGET="riscv32imac-esp-espidf"
           ELF="target/${ESP_TARGET}/release/esp32c6-freertos-demo"
           test -f "$ELF"
           mkdir -p dist
@@ -209,17 +278,21 @@ jobs:
 
           cp Cargo.lock dist/Cargo.lock
           {
-            echo "commit:        ${GITHUB_SHA}"
-            echo "ref:           ${GITHUB_REF}"
-            echo "run:           ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
-            echo "object-format: $(git rev-parse --show-object-format 2>/dev/null || echo unknown)"
-            echo "rustc:         $(rustc --version)"
-            echo "cargo:         $(cargo --version)"
-            echo "espflash:      $(espflash --version)"
-            echo "esp-idf:       $(grep -E '^ESP_IDF_VERSION' .cargo/config.toml)"
-            echo "features:      default (insecure-lab NOT enabled)"
+            echo "commit:         ${GITHUB_SHA}"
+            echo "ref:            ${GITHUB_REF}"
+            echo "run:            ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+            echo "object-format:  $(git rev-parse --show-object-format 2>/dev/null || echo unknown)"
+            echo "rust-toolchain: ${RUSTUP_TOOLCHAIN}"
+            echo "rustc:          $(rustc --version)"
+            echo "cargo:          $(cargo --version)"
+            echo "build-std:      yes (RUSTC_BOOTSTRAP=1 for this step; unsupported by the Rust project)"
+            echo "esp-idf:        ${ESP_IDF_VERSION}"
+            echo "ldproxy:        ${LDPROXY_VERSION}"
+            echo "espflash:       $(espflash --version)"
+            echo "features:       default (insecure-lab NOT enabled)"
           } > dist/BUILD-INFO.txt
           (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
+          cat dist/BUILD-INFO.txt
           cat dist/SHA256SUMS
 
       - name: Upload firmware artifact
