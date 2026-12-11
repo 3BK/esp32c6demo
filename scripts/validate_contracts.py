@@ -25,11 +25,16 @@ REQUIRED_DOCS = (
     "docs/ARCHITECTURE.md", "docs/BUILD-AND-TEST.md", "docs/OPERATIONS.md",
     "docs/REQUIREMENTS-TRACEABILITY.md", "docs/REVIEW-FINDINGS.md",
     "docs/SECURITY-AND-COMPLIANCE.md", "docs/CNSA-ALIGNMENT.md", "docs/STPA-ANALYSIS.md",
-    "docs/BLE-LAYER.md",
+    "docs/BLE-LAYER.md", "docs/ENTERPRISE-WIFI.md",
 )
 # Files that may contain `unsafe` (each block still needs a SAFETY: comment).
 UNSAFE_ALLOWED = ("src/platform.rs", "src/ble_idf.rs")
-CONFIG_CHARACTERISTICS = ("wifi_ssid", "wifi_password", "wifi_mode", "telemetry_url", "provisioning_commit")
+CONFIG_CHARACTERISTICS = (
+    "wifi_ssid", "wifi_password", "wifi_mode", "telemetry_url", "provisioning_commit",
+    "wifi_identity", "enterprise_chain", "enterprise_key", "enterprise_key_passphrase",
+)
+ENTERPRISE_FIELDS = ["wifi_ssid", "wifi_identity", "enterprise_chain", "enterprise_key",
+                     "enterprise_key_passphrase", "telemetry_url"]
 MARKDOWN_LINK = re.compile(r"\]\(\s*https?://")
 
 
@@ -74,10 +79,13 @@ def rust_constants(path: str) -> tuple[dict[str, str], dict[str, int]]:
         expr = expr.strip()
         if re.fullmatch(r"\d[\d_]*", expr):
             numbers[name] = int(expr.replace("_", ""))
-        else:  # e.g. MAX_SSID_BYTES + 1
+        else:  # e.g. MAX_SSID_BYTES + 1, or a plain alias such as MAX_ENT_KEY_BYTES
             match = re.fullmatch(r"(\w+)\s*\+\s*(\d+)", expr)
+            alias = re.fullmatch(r"[A-Z][A-Z0-9_]+", expr)
             if match and match.group(1) in numbers:
                 numbers[name] = numbers[match.group(1)] + int(match.group(2))
+            elif alias and expr in numbers:
+                numbers[name] = numbers[expr]
     return strings, numbers
 
 
@@ -95,8 +103,14 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
         "password": consts.get("KEY_WIFI_PASS"),
         "mode": consts.get("KEY_WIFI_MODE"),
         "telemetryUrl": consts.get("KEY_TELEMETRY_URL"),
+        "identity": consts.get("KEY_WIFI_IDENTITY"),
+        "chain": consts.get("KEY_ENT_CHAIN"),
+        "key": consts.get("KEY_ENT_KEY"),
+        "keyPassphrase": consts.get("KEY_ENT_KEY_PASS"),
         "provisioned": consts.get("KEY_PROV_DONE"),
     }, "NVS keys mismatch")
+    check(all(len(str(v)) <= 15 for v in nvs.get("keys", {}).values()),
+          "NVS keys are limited to 15 characters")
 
     expected_uuids = {
         "wifi_ssid": consts.get("SSID_CHAR_UUID"),
@@ -105,6 +119,10 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
         "telemetry_url": consts.get("URL_CHAR_UUID"),
         "provisioning_commit": consts.get("COMMIT_CHAR_UUID"),
         "wifi_status": consts.get("STATUS_CHAR_UUID"),
+        "wifi_identity": consts.get("IDENTITY_CHAR_UUID"),
+        "enterprise_chain": consts.get("CHAIN_CHAR_UUID"),
+        "enterprise_key": consts.get("KEY_CHAR_UUID"),
+        "enterprise_key_passphrase": consts.get("KEY_PASS_CHAR_UUID"),
     }
     by_name = {c.get("name"): c for c in ble.get("characteristics", [])}
     check(set(by_name) == set(expected_uuids), "characteristic names differ from the expected set")
@@ -126,8 +144,9 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
           "wifi_status allowedValues changed (update format_status, docs and tests)")
 
     mode = by_name.get("wifi_mode", {})
-    check(mode.get("allowedValues") == [consts.get("MODE_WPA3"), consts.get("MODE_WPA2")],
-          "wifi_mode allowedValues must be [wpa3, wpa2] in that order (WPA3 first)")
+    check(mode.get("allowedValues") == [consts.get("MODE_WPA3"), consts.get("MODE_WPA2"),
+                                        consts.get("MODE_WPA3_ENTERPRISE"), consts.get("MODE_WPA2_ENTERPRISE")],
+          "wifi_mode allowedValues must be [wpa3, wpa2, wpa3-enterprise, wpa2-enterprise] in that order (WPA3 first)")
     check(mode.get("default") == consts.get("MODE_WPA3"), "wifi_mode default must be wpa3")
     check(by_name.get("provisioning_commit", {}).get("commandValue") == consts.get("COMMIT_COMMAND"),
           "commit commandValue != COMMIT_COMMAND")
@@ -136,8 +155,12 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
     check(prov.get("writeOnce") is True, "provisioning.writeOnce must be true (REQ-PROV-009)")
     check(prov.get("defaultWifiMode") == consts.get("MODE_WPA3"), "provisioning.defaultWifiMode must be wpa3")
     check(prov.get("commitCharacteristic") == "provisioning_commit", "provisioning.commitCharacteristic mismatch")
-    check(prov.get("requiredFields") == ["wifi_ssid", "wifi_password", "telemetry_url"],
-          "provisioning.requiredFields must be [wifi_ssid, wifi_password, telemetry_url]")
+    personal_fields = ["wifi_ssid", "wifi_password", "telemetry_url"]
+    check(prov.get("requiredFields") == {
+        consts.get("MODE_WPA3"): personal_fields, consts.get("MODE_WPA2"): personal_fields,
+        consts.get("MODE_WPA3_ENTERPRISE"): ENTERPRISE_FIELDS, consts.get("MODE_WPA2_ENTERPRISE"): ENTERPRISE_FIELDS},
+          "provisioning.requiredFields must list the fields of every mode")
+    check("credentialConsistency" in prov, "provisioning.credentialConsistency must describe the mix rule (REQ-PROV-013)")
     check(prov.get("states") == ["unprovisioned", "locked", "fault"], "provisioning.states changed")
     check("factory reset" in str(prov.get("changeRequires", "")).lower(),
           "provisioning.changeRequires must name a physical factory reset")
@@ -150,6 +173,14 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
         "passphraseHexBytes": "PSK_HEX_BYTES",
         "telemetryUrlMaxBytes": "MAX_URL_BYTES",
         "writeMaxBytes": "MAX_WRITE_BYTES",
+        "identityMaxBytes": "MAX_IDENTITY_BYTES",
+        "enterpriseChainMaxBytes": "MAX_ENT_CHAIN_BYTES",
+        "enterpriseKeyMaxBytes": "MAX_ENT_KEY_BYTES",
+        "enterpriseMaxCertificates": "MAX_ENT_CERTIFICATES",
+        "enterpriseMinCertificates": "MIN_ENT_CERTIFICATES",
+        "keyPassphraseMinBytes": "MIN_KEY_PASSPHRASE_BYTES",
+        "keyPassphraseMaxBytes": "MAX_KEY_PASSPHRASE_BYTES",
+        "pbkdf2MinIterations": "MIN_PBKDF2_ITERATIONS",
         "factoryResetHoldMs": "RESET_HOLD_MS",
     }.items():
         check(limits.get(key) == nums.get(const), f"limit {key} != {const}")
@@ -161,6 +192,18 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
           "NVS passphrase buffer must be PSK_HEX_BYTES + 1 (value + NUL)")
     check(nums.get("RESET_HOLD_MS", 0) >= 5000,
           "factory-reset hold must be at least 5 s to avoid accidental resets")
+    check(nums.get("NVS_MODE_BUF_BYTES", 0) > len("wpa3-enterprise"),
+          "NVS mode buffer must hold the longest mode name plus the NUL")
+    check(nums.get("MAX_WRITE_BYTES", 0) <= 512, "MAX_WRITE_BYTES above 512 cannot be written to one attribute")
+    check(nums.get("MAX_ENT_KEY_BYTES", 10**9) <= 4096,
+          "ESP-IDF limits the private key to 4096 bytes (esp_eap_client_set_certificate_and_key)")
+    check(nums.get("MAX_ENT_CHAIN_BYTES", 0) >= nums.get("MAX_WRITE_BYTES", 1),
+          "the chain limit must allow at least one full write")
+    check(nums.get("MIN_ENT_CERTIFICATES", 0) >= 2,
+          "an enterprise chain needs the leaf plus an issuer that serves as trust anchor")
+    check(nums.get("NVS_CHAIN_BUF_BYTES") == nums.get("MAX_ENT_CHAIN_BYTES")
+          and nums.get("NVS_KEY_BUF_BYTES") == nums.get("MAX_ENT_KEY_BYTES"),
+          "NVS blob buffers must equal the chain and key limits")
 
     # Pairing policy (REQ-SEC-010, REQ-SEC-012).
     security = ble.get("security", {})
@@ -189,6 +232,13 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
         "urlScheme": "ATT_APP_URL_SCHEME", "urlCredentials": "ATT_APP_URL_CREDENTIALS",
         "urlAuthority": "ATT_APP_URL_AUTHORITY", "incomplete": "ATT_APP_INCOMPLETE",
         "badCommand": "ATT_APP_BAD_COMMAND", "persistFailed": "ATT_APP_PERSIST_FAILED",
+        "identityInvalid": "ATT_APP_IDENTITY_INVALID", "pemFormat": "ATT_APP_PEM_FORMAT",
+        "chainTooLarge": "ATT_APP_CHAIN_TOO_LARGE", "keyTooLarge": "ATT_APP_KEY_TOO_LARGE",
+        "chainTooShort": "ATT_APP_CHAIN_TOO_SHORT", "chainInvalid": "ATT_APP_CHAIN_INVALID",
+        "chainOrder": "ATT_APP_CHAIN_ORDER", "certNotP384": "ATT_APP_CERT_NOT_P384",
+        "certSignature": "ATT_APP_CERT_SIGNATURE", "keyInvalid": "ATT_APP_KEY_INVALID",
+        "keyProtection": "ATT_APP_KEY_PROTECTION", "keyPassphrase": "ATT_APP_KEY_PASSPHRASE",
+        "credentialMix": "ATT_APP_CREDENTIAL_MIX",
     }
     att = ble.get("attErrors", {})
     check(set(att) == set(att_names), "attErrors keys differ from the expected set")
@@ -200,6 +250,33 @@ def check_ble(ble: dict, consts: dict[str, str], nums: dict[str, int]) -> None:
     check(all(128 <= c <= 159 for c in app_codes if isinstance(c, int)),
           "application ATT error codes must be in 128..=159")
     check(len(set(att.values())) == len(att), "attErrors values must be distinct")
+
+    # Enterprise credentials (REQ-ENT-001, REQ-ENT-002): algorithm policy must be declared and strict.
+    enterprise = ble.get("enterprise", {})
+    check(enterprise.get("eapMethod") == "EAP-TLS", "enterprise.eapMethod must be EAP-TLS")
+    check(set(enterprise.get("modes", {})) == {consts.get("MODE_WPA2_ENTERPRISE"), consts.get("MODE_WPA3_ENTERPRISE")},
+          "enterprise.modes must describe exactly the two enterprise modes")
+    chain = enterprise.get("chain", {})
+    check("secp384r1" in str(chain.get("publicKey", "")), "enterprise.chain.publicKey must name secp384r1 (P-384)")
+    check(chain.get("signature") == "ecdsa-with-SHA384", "enterprise.chain.signature must be ecdsa-with-SHA384")
+    check(chain.get("minCertificates") == nums.get("MIN_ENT_CERTIFICATES")
+          and chain.get("maxCertificates") == nums.get("MAX_ENT_CERTIFICATES")
+          and chain.get("maxBytes") == nums.get("MAX_ENT_CHAIN_BYTES"),
+          "enterprise.chain limits differ from contract.rs")
+    key = enterprise.get("key", {})
+    protection = str(key.get("protection", ""))
+    check("AES-256-CBC" in protection and "PBKDF2" in protection and "HMAC-SHA-384" in protection,
+          "enterprise.key.protection must require PBKDF2 with HMAC-SHA-384 and AES-256-CBC")
+    check(key.get("maxBytes") == nums.get("MAX_ENT_KEY_BYTES"), "enterprise.key.maxBytes != MAX_ENT_KEY_BYTES")
+    check("ENCRYPTED PRIVATE KEY" in str(key.get("format", "")), "enterprise.key.format must name ENCRYPTED PRIVATE KEY")
+    check(enterprise.get("identity", {}).get("maxBytes") == nums.get("MAX_IDENTITY_BYTES"),
+          "enterprise.identity.maxBytes != MAX_IDENTITY_BYTES")
+    passphrase = enterprise.get("keyPassphrase", {})
+    check(passphrase.get("minBytes") == nums.get("MIN_KEY_PASSPHRASE_BYTES")
+          and passphrase.get("maxBytes") == nums.get("MAX_KEY_PASSPHRASE_BYTES"),
+          "enterprise.keyPassphrase limits differ from contract.rs")
+    check("notVerifiedOnTheDevice" in enterprise, "enterprise.notVerifiedOnTheDevice must state what the device cannot check")
+    check("serverCertificateValidity" in enterprise, "enterprise.serverCertificateValidity must state that it is not enforced")
 
     # Local indicator (REQ-HMI-001, REQ-HMI-002).
     indicator = ble.get("indicator", {})
@@ -248,7 +325,8 @@ def check_telemetry(telem: dict, consts: dict[str, str]) -> None:
 def check_firmware_uuids(consts: dict[str, str]) -> None:
     expected = {consts.get(k) for k in (
         "PROV_SERVICE_UUID", "SSID_CHAR_UUID", "PASS_CHAR_UUID", "URL_CHAR_UUID",
-        "STATUS_CHAR_UUID", "MODE_CHAR_UUID", "COMMIT_CHAR_UUID")}
+        "STATUS_CHAR_UUID", "MODE_CHAR_UUID", "COMMIT_CHAR_UUID", "IDENTITY_CHAR_UUID",
+        "CHAIN_CHAR_UUID", "KEY_CHAR_UUID", "KEY_PASS_CHAR_UUID")}
     found = set(re.findall(r'uuid128!\("([0-9a-fA-F-]{36})"\)', read("src/ble_wrapper.rs")))
     check(found == expected,
           f"uuid128! literals in ble_wrapper.rs {sorted(found)} != contract {sorted(x for x in expected if x)}")
@@ -278,6 +356,15 @@ def check_lock_and_manifest() -> None:
     for crate in ("esp-idf-sys", "esp-idf-hal", "esp-idf-svc"):
         versions = sorted(p["version"] for p in lock.get("package", []) if p.get("name") == crate)
         check(len(versions) == 1, f"Cargo.lock must contain exactly one {crate}, found {versions}")
+
+    # The build script is compiled for the HOST, where esp-idf-sys is not in the dependency graph
+    # and therefore does not switch on embuild's `espidf` feature. Without it `cargo test` fails
+    # with E0433 "cannot find `espidf` in `embuild`" (REQ-BLD-007).
+    embuild = manifest.get("build-dependencies", {}).get("embuild")
+    check(isinstance(embuild, dict) and "espidf" in embuild.get("features", []),
+          "Cargo.toml: [build-dependencies] embuild must enable the `espidf` feature "
+          "(a host build fails with E0433 otherwise)")
+    check("embuild::espidf" in read("build.rs"), "build.rs: expected the embuild::espidf call that needs the feature")
 
     changelog = read("CHANGELOG.md")
     check(f"## [{version}]" in changelog, f"CHANGELOG.md has no entry for {version}")
@@ -331,6 +418,17 @@ def check_lock_and_manifest() -> None:
 
 def check_hygiene() -> None:
     sources = [*ROOT.glob("src/**/*.rs")]
+    # REQ-BLD-008: Rust files at the repository root belong to no build and are almost always stale
+    # copies (0.5.0 shipped five of them next to tests/). Only build.rs is allowed there.
+    stray = sorted(path.name for path in ROOT.glob("*.rs") if path.name != "build.rs")
+    check(not stray, f"stray Rust files at the repository root (delete them; tests live in tests/): {stray}")
+    # Private keys must never be committed, not even throw-away ones in tests: the tests assemble
+    # the armour at run time so no source line matches a secret scanner.
+    key_armour = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+    for path in [*ROOT.glob("src/**/*.rs"), *ROOT.glob("tests/**/*.rs"), *ROOT.glob("scripts/*.py"),
+                 *ROOT.glob("contracts/*.json"), *ROOT.glob(".github/**/*.yml")]:
+        check(key_armour.search(path.read_text(encoding="utf-8")) is None,
+              f"{path.relative_to(ROOT)}: contains private-key PEM armour (assemble it at run time instead)")
     # Markdown-link artefacts pasted from rendered text (found in 0.1.0 sources).
     for path in [*sources, *ROOT.glob("tests/**/*.rs"), *ROOT.glob("contracts/*.json"),
                  *ROOT.glob(".github/**/*.yml"), *ROOT.glob("scripts/*.py")]:
@@ -418,6 +516,68 @@ def check_hygiene() -> None:
         check((ROOT / doc).is_file(), f"missing documentation file {doc}")
 
 
+def check_enterprise(nums: dict[str, int]) -> None:
+    """REQ-ENT-001/002: the off-device pre-flight script must apply the same rules as the firmware."""
+    script = read("scripts/check_enterprise_credentials.py")
+    limits = {
+        "MAX_CERTS": "MAX_ENT_CERTIFICATES", "MIN_CERTS": "MIN_ENT_CERTIFICATES",
+        "MAX_CHAIN_BYTES": "MAX_ENT_CHAIN_BYTES", "MAX_KEY_BYTES": "MAX_ENT_KEY_BYTES",
+        "MAX_IDENTITY_BYTES": "MAX_IDENTITY_BYTES", "MIN_PASSPHRASE_BYTES": "MIN_KEY_PASSPHRASE_BYTES",
+        "MAX_PASSPHRASE_BYTES": "MAX_KEY_PASSPHRASE_BYTES", "MIN_ITERATIONS": "MIN_PBKDF2_ITERATIONS",
+        "MAX_WRITE_BYTES": "MAX_WRITE_BYTES",
+    }
+    for name, const in limits.items():
+        match = re.search(rf"^{name} = (\d+)$", script, re.M)
+        check(match is not None and int(match.group(1)) == nums.get(const),
+              f"scripts/check_enterprise_credentials.py: {name} differs from {const} in src/contract.rs")
+    der = read("src/der.rs")
+    oids = re.findall(r"const (OID_\w+): &\[u8\] = &\[([^\]]+)\];", der)
+    check(len(oids) >= 11, f"src/der.rs: expected at least 11 OID constants, found {len(oids)}")
+    for name, body in oids:
+        hexed = bytes(int(token, 16) for token in re.findall(r"0x[0-9a-fA-F]{2}", body)).hex()
+        check(f'bytes.fromhex("{hexed}")' in script,
+              f"scripts/check_enterprise_credentials.py does not contain the OID of {name} ({hexed})")
+    doc = read("docs/ENTERPRISE-WIFI.md")
+    for needle in ("EAP-TLS", "P-384", "PKCS#8", "check_enterprise_credentials.py", "WPA3-Enterprise 192-bit",
+                   "factory reset", "R27", "R28", "R29", "chunk"):
+        check(needle in doc, f"docs/ENTERPRISE-WIFI.md must mention '{needle}'")
+    # The enterprise Wi-Fi calls are unsafe FFI: they must stay in platform.rs.
+    firmware = read("src/firmware.rs")
+    check("esp_eap_client" not in firmware and "esp_wifi_sta_enterprise" not in firmware,
+          "src/firmware.rs must not call the supplicant directly; use platform::enterprise_*")
+    sdk = read("sdkconfig.defaults")
+    for line in ("CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=y", "CONFIG_ESP_WIFI_SUITE_B_192=y",
+                 "CONFIG_ESP_WIFI_GCMP_SUPPORT=y", "CONFIG_ESP_TASK_WDT_TIMEOUT_S=20"):
+        check(re.search(rf"^{re.escape(line)}\s*$", sdk, re.M) is not None, f"sdkconfig.defaults lacks {line}")
+
+
+def check_links() -> None:
+    """Relative Markdown links and heading anchors must resolve (a renamed heading breaks them silently)."""
+    def slug(heading: str) -> str:
+        heading = re.sub(r"[`*~]", "", heading.strip().lower())
+        return re.sub(r"[^\w\- ]", "", heading).replace(" ", "-")
+
+    files = [*ROOT.glob("*.md"), *ROOT.glob("docs/*.md"), *ROOT.glob(".github/*.md")]
+    anchors: dict[Path, set[str]] = {}
+    for path in files:
+        text = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
+        anchors[path.resolve()] = {slug(m.group(2)) for m in re.finditer(r"^(#{1,6})\s+(.+)$", text, re.M)}
+    for path in files:
+        raw = path.read_text(encoding="utf-8")
+        check(raw.count("```") % 2 == 0, f"{path.relative_to(ROOT)}: unbalanced code fences")
+        text = re.sub(r"```.*?```", "", raw, flags=re.S)
+        for match in re.finditer(r"\[[^\]]*\]\(([^)\s]+)\)", text):
+            target = match.group(1)
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            name, _, fragment = target.partition("#")
+            resolved = (path.parent / name).resolve() if name else path.resolve()
+            if not resolved.exists():
+                check(False, f"{path.relative_to(ROOT)}: broken link {target}")
+            elif fragment and resolved.suffix == ".md":
+                check(fragment in anchors.get(resolved, set()), f"{path.relative_to(ROOT)}: broken anchor {target}")
+
+
 def check_cnsa_doc() -> None:
     doc = read("docs/CNSA-ALIGNMENT.md")
     for needle in ("CNSA 1.0", "CNSA 2.0", "WPA3-Enterprise", "RFC 9151", "AES-256", "SHA-384", "P-384",
@@ -476,8 +636,8 @@ def check_stpa() -> None:
     check(len(losses) >= 7, f"STPA: expected at least 7 losses, found {len(losses)}")
     check(len(hazard_rows) >= 9, f"STPA: expected at least 9 hazards, found {len(hazard_rows)}")
     check(len(constraint_rows) >= len(hazard_rows), "STPA: fewer system-level constraints than hazards")
-    check(len(uca_rows) >= 40, f"STPA: expected at least 40 unsafe control actions, found {len(uca_rows)}")
-    check(len(scenario_rows) >= 11, f"STPA: expected at least 11 loss scenarios, found {len(scenario_rows)}")
+    check(len(uca_rows) >= 56, f"STPA: expected at least 56 unsafe control actions, found {len(uca_rows)}")
+    check(len(scenario_rows) >= 15, f"STPA: expected at least 15 loss scenarios, found {len(scenario_rows)}")
 
     for hazard, row in hazard_rows.items():
         mentioned = set(re.findall(r"L-\d+", row))
@@ -527,9 +687,11 @@ def main() -> int:
     if telem:
         check_telemetry(telem, consts)
     check_firmware_uuids(consts)
+    check_enterprise(nums)
     check_lock_and_manifest()
     check_hygiene()
     check_cnsa_doc()
+    check_links()
     check_traceability()
     check_cross_references()
     check_stpa()
