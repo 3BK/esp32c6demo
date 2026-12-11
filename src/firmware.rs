@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use embedded_svc::http::client::Client;
 use embedded_svc::io::Write;
-use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration};
+use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration, PmfConfiguration};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -139,6 +139,12 @@ fn stop_wifi(wifi: &mut WifiDriver) {
 
 /// Start the station with the committed configuration. `WPA3Personal` / `WPA2Personal` are
 /// minimum-security thresholds: an access point offering less is not joined.
+///
+/// Enterprise modes (REQ-ENT-004): the wrapper's `AuthMethod` has no WPA3-Enterprise variant, so
+/// both enterprise modes use `WPA2Enterprise` as the threshold. WPA3-Enterprise 192-bit
+/// additionally requires protected management frames and switches the supplicant to Suite-B
+/// ciphers (`platform::enterprise_configure`); that no WPA2-Enterprise access point is accepted in
+/// that mode is verified by HAT-21, not assumed.
 fn start_wifi(wifi: &mut WifiDriver, config: &DeviceConfig) -> Result<()> {
     let security = select_security(config.mode, &config.password)
         .ok_or_else(|| anyhow!("no valid Wi-Fi security configuration"))?;
@@ -146,8 +152,11 @@ fn start_wifi(wifi: &mut WifiDriver, config: &DeviceConfig) -> Result<()> {
         WifiSecurity::Open => AuthMethod::None,
         WifiSecurity::Wpa2Personal => AuthMethod::WPA2Personal,
         WifiSecurity::Wpa3Personal => AuthMethod::WPA3Personal,
+        WifiSecurity::Wpa2Enterprise | WifiSecurity::Wpa3Enterprise192 => {
+            AuthMethod::WPA2Enterprise
+        }
     };
-    let wifi_config = Configuration::Client(ClientConfiguration {
+    let mut client_config = ClientConfiguration {
         ssid: config
             .ssid
             .as_str()
@@ -162,13 +171,38 @@ fn start_wifi(wifi: &mut WifiDriver, config: &DeviceConfig) -> Result<()> {
             .map_err(|_| anyhow!("Passphrase exceeds maximum length"))?,
         channel: None,
         ..Default::default()
-    });
+    };
+    if security == WifiSecurity::Wpa3Enterprise192 {
+        client_config.pmf_cfg = PmfConfiguration::Capable { required: true };
+    }
     log::info!(
         "Starting Wi-Fi: SSID '{}', security {:?}",
         config.ssid,
         security
     );
-    wifi.set_configuration(&wifi_config)?;
+    wifi.set_configuration(&Configuration::Client(client_config))?;
+    match &config.enterprise {
+        Some(enterprise) => {
+            let setup = platform::EnterpriseSetup {
+                identity: &enterprise.identity,
+                client_certificate_pem: enterprise.client_certificate_pem(),
+                ca_pem: enterprise.ca_pem(),
+                key_pem: &enterprise.key_pem,
+                key_passphrase: &enterprise.key_passphrase,
+                suite_b_192: security == WifiSecurity::Wpa3Enterprise192,
+            };
+            platform::enterprise_configure(&setup).map_err(|code| {
+                anyhow!("the supplicant rejected the enterprise credentials (esp_err {code})")
+            })?;
+            platform::enterprise_enable().map_err(|code| {
+                anyhow!("enabling enterprise authentication failed (esp_err {code})")
+            })?;
+        }
+        None if security.is_enterprise() => {
+            return Err(anyhow!("enterprise mode without enterprise credentials"));
+        }
+        None => {}
+    }
     wifi.start()?;
     Ok(())
 }

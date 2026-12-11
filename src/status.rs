@@ -79,14 +79,33 @@ pub enum WifiSecurity {
     Wpa2Personal,
     /// WPA3-Personal (SAE with protected management frames). The default.
     Wpa3Personal,
+    /// WPA2-Enterprise with EAP-TLS (REQ-ENT-004).
+    Wpa2Enterprise,
+    /// WPA3-Enterprise 192-bit with EAP-TLS: Suite-B ciphers, GCMP-256, BIP-256 and protected
+    /// management frames required (REQ-ENT-004).
+    Wpa3Enterprise192,
+}
+
+impl WifiSecurity {
+    /// True for the EAP-TLS modes, which need the enterprise credentials.
+    #[must_use]
+    pub const fn is_enterprise(self) -> bool {
+        matches!(self, Self::Wpa2Enterprise | Self::Wpa3Enterprise192)
+    }
 }
 
 /// REQ-SEC-002 / REQ-PROV-007: map the committed mode to the Wi-Fi security level.
 ///
-/// Returns `None` when there is no passphrase and open networks are not permitted, which tells
+/// The enterprise modes ignore the passphrase (an enterprise configuration has none). Returns
+/// `None` when a personal mode has no passphrase and open networks are not permitted, which tells
 /// the caller not to start the station at all.
 #[must_use]
 pub fn select_security(mode: WifiMode, passphrase: &str) -> Option<WifiSecurity> {
+    match mode {
+        WifiMode::Wpa2Enterprise => return Some(WifiSecurity::Wpa2Enterprise),
+        WifiMode::Wpa3Enterprise => return Some(WifiSecurity::Wpa3Enterprise192),
+        WifiMode::Wpa3 | WifiMode::Wpa2 => {}
+    }
     if passphrase.is_empty() {
         return if cfg!(feature = "insecure-lab") {
             Some(WifiSecurity::Open)
@@ -94,8 +113,9 @@ pub fn select_security(mode: WifiMode, passphrase: &str) -> Option<WifiSecurity>
             None
         };
     }
-    Some(match mode {
-        WifiMode::Wpa3 => WifiSecurity::Wpa3Personal,
-        WifiMode::Wpa2 => WifiSecurity::Wpa2Personal,
+    Some(if mode == WifiMode::Wpa2 {
+        WifiSecurity::Wpa2Personal
+    } else {
+        WifiSecurity::Wpa3Personal
     })
 }

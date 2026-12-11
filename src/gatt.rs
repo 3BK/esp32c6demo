@@ -13,8 +13,9 @@ use crate::config::{
 };
 use crate::contract::{
     ATT_APP_BAD_COMMAND, ATT_APP_PERSIST_FAILED, ATT_INSUFFICIENT_AUTHENTICATION,
-    ATT_INSUFFICIENT_ENCRYPTION, ATT_WRITE_NOT_PERMITTED, COMMIT_CHAR_UUID, MIN_LINK_KEY_BYTES,
-    MODE_CHAR_UUID, PASS_CHAR_UUID, SSID_CHAR_UUID, STATUS_CHAR_UUID, URL_CHAR_UUID,
+    ATT_INSUFFICIENT_ENCRYPTION, ATT_WRITE_NOT_PERMITTED, CHAIN_CHAR_UUID, COMMIT_CHAR_UUID,
+    IDENTITY_CHAR_UUID, KEY_CHAR_UUID, KEY_PASS_CHAR_UUID, MIN_LINK_KEY_BYTES, MODE_CHAR_UUID,
+    PASS_CHAR_UUID, SSID_CHAR_UUID, STATUS_CHAR_UUID, URL_CHAR_UUID,
 };
 
 /// The characteristics of the provisioning service.
@@ -26,17 +27,29 @@ pub enum Characteristic {
     TelemetryUrl,
     Commit,
     Status,
+    /// EAP outer identity (enterprise modes).
+    Identity,
+    /// PEM certificate chain, appended chunk by chunk (enterprise modes).
+    EnterpriseChain,
+    /// Encrypted PKCS#8 private key in PEM, appended chunk by chunk (enterprise modes).
+    EnterpriseKey,
+    /// Passphrase of the private key (enterprise modes).
+    EnterpriseKeyPassphrase,
 }
 
 impl Characteristic {
     /// Registration order. Adapters register exactly these, no more.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Ssid,
         Self::Passphrase,
         Self::Mode,
         Self::TelemetryUrl,
         Self::Commit,
         Self::Status,
+        Self::Identity,
+        Self::EnterpriseChain,
+        Self::EnterpriseKey,
+        Self::EnterpriseKeyPassphrase,
     ];
 
     /// 128-bit UUID in canonical text form.
@@ -49,6 +62,10 @@ impl Characteristic {
             Self::TelemetryUrl => URL_CHAR_UUID,
             Self::Commit => COMMIT_CHAR_UUID,
             Self::Status => STATUS_CHAR_UUID,
+            Self::Identity => IDENTITY_CHAR_UUID,
+            Self::EnterpriseChain => CHAIN_CHAR_UUID,
+            Self::EnterpriseKey => KEY_CHAR_UUID,
+            Self::EnterpriseKeyPassphrase => KEY_PASS_CHAR_UUID,
         }
     }
 
@@ -62,6 +79,10 @@ impl Characteristic {
             Self::TelemetryUrl => "telemetry_url",
             Self::Commit => "provisioning_commit",
             Self::Status => "wifi_status",
+            Self::Identity => "wifi_identity",
+            Self::EnterpriseChain => "enterprise_chain",
+            Self::EnterpriseKey => "enterprise_key",
+            Self::EnterpriseKeyPassphrase => "enterprise_key_passphrase",
         }
     }
 
@@ -73,6 +94,10 @@ impl Characteristic {
             Self::Passphrase => Some(ConfigField::Password),
             Self::Mode => Some(ConfigField::Mode),
             Self::TelemetryUrl => Some(ConfigField::TelemetryUrl),
+            Self::Identity => Some(ConfigField::Identity),
+            Self::EnterpriseChain => Some(ConfigField::Chain),
+            Self::EnterpriseKey => Some(ConfigField::Key),
+            Self::EnterpriseKeyPassphrase => Some(ConfigField::KeyPassphrase),
             Self::Commit | Self::Status => None,
         }
     }

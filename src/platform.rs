@@ -7,6 +7,8 @@
 //! an extra `Pull` argument), and the C functions are stable and callable from any task.
 #![allow(unsafe_code)]
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use esp_idf_svc::sys;
 
 /// Raw `esp_err_t` returned by an ESP-IDF call that failed.
@@ -93,4 +95,104 @@ pub fn gpio_write(pin: u8, high: bool) {
 pub fn gpio_read(pin: u8) -> bool {
     // SAFETY: plain integer argument; no side effects.
     unsafe { sys::gpio_get_level(i32::from(pin)) != 0 }
+}
+
+// --- WPA2/WPA3-Enterprise (EAP-TLS), REQ-ENT-004 ---------------------------------------------------
+
+/// `ESP_ERR_INVALID_SIZE`, spelled out because the binding constant is not an `esp_err_t`.
+const ERR_INVALID_SIZE: EspCode = 0x104;
+
+static ENTERPRISE_CONFIGURED: AtomicBool = AtomicBool::new(false);
+static ENTERPRISE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Everything the supplicant needs for EAP-TLS. The texts are copied into buffers that are leaked
+/// on purpose: the supplicant stores the pointers, not the data (the ESP-IDF API documents
+/// "pointers to the respective data arrays"), and the credentials cannot change before the next
+/// factory reset, which restarts the chip.
+pub struct EnterpriseSetup<'a> {
+    pub identity: &'a str,
+    /// The whole chain: the client certificate presented to the RADIUS server.
+    pub client_certificate_pem: &'a str,
+    /// The issuing CAs: the trust anchors for the RADIUS server's certificate.
+    pub ca_pem: &'a str,
+    /// The PKCS#8 `ENCRYPTED PRIVATE KEY` PEM.
+    pub key_pem: &'a str,
+    pub key_passphrase: &'a str,
+    /// WPA3-Enterprise 192-bit (Suite-B) certification.
+    pub suite_b_192: bool,
+}
+
+/// A NUL-terminated copy of `text` that lives for the rest of the program.
+fn leak_nul_terminated(text: &str) -> &'static [u8] {
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0);
+    Box::leak(bytes.into_boxed_slice())
+}
+
+fn length_i32(length: usize) -> Result<i32, EspCode> {
+    i32::try_from(length).map_err(|_| ERR_INVALID_SIZE)
+}
+
+/// Hand the EAP-TLS identity, the CA certificates, the client certificate chain, the encrypted
+/// private key and its passphrase to the supplicant. Call once, after the station configuration
+/// was set and before `esp_wifi_start`; further calls do nothing.
+///
+/// Length conventions follow the ESP-IDF documentation and `wifi_enterprise` example: the PEM
+/// buffers are zero-terminated and their lengths include the terminator; the identity and the key
+/// passphrase lengths exclude it. The passphrase convention is not confirmed by the documentation
+/// (HAT-21 checks it on hardware).
+pub fn enterprise_configure(setup: &EnterpriseSetup<'_>) -> Result<(), EspCode> {
+    if ENTERPRISE_CONFIGURED.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let result = enterprise_configure_once(setup);
+    if result.is_err() {
+        ENTERPRISE_CONFIGURED.store(false, Ordering::Release);
+    }
+    result
+}
+
+fn enterprise_configure_once(setup: &EnterpriseSetup<'_>) -> Result<(), EspCode> {
+    let identity = leak_nul_terminated(setup.identity);
+    let ca = leak_nul_terminated(setup.ca_pem);
+    let certificate = leak_nul_terminated(setup.client_certificate_pem);
+    let key = leak_nul_terminated(setup.key_pem);
+    let passphrase = leak_nul_terminated(setup.key_passphrase);
+    let identity_length = length_i32(identity.len() - 1)?;
+    let ca_length = length_i32(ca.len())?;
+    let certificate_length = length_i32(certificate.len())?;
+    let key_length = length_i32(key.len())?;
+    let passphrase_length = length_i32(passphrase.len() - 1)?;
+    // SAFETY: every pointer refers to a leaked buffer that lives for the rest of the program and
+    // is at least as long as the length passed with it; the lengths were checked to fit an i32.
+    // The supplicant only reads from the buffers.
+    unsafe {
+        check(sys::esp_eap_client_set_identity(identity.as_ptr(), identity_length))?;
+        check(sys::esp_eap_client_set_ca_cert(ca.as_ptr(), ca_length))?;
+        check(sys::esp_eap_client_set_certificate_and_key(
+            certificate.as_ptr(),
+            certificate_length,
+            key.as_ptr(),
+            key_length,
+            passphrase.as_ptr(),
+            passphrase_length,
+        ))?;
+        check(sys::esp_eap_client_set_suiteb_192bit_certification(setup.suite_b_192))?;
+    }
+    Ok(())
+}
+
+/// Switch the station to enterprise authentication. Call after [`enterprise_configure`] and
+/// before `esp_wifi_start`; further calls do nothing.
+pub fn enterprise_enable() -> Result<(), EspCode> {
+    if ENTERPRISE_ENABLED.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    // SAFETY: no arguments; the Wi-Fi driver is initialised by the time the station is started.
+    let code = unsafe { sys::esp_wifi_sta_enterprise_enable() };
+    if code != 0 {
+        ENTERPRISE_ENABLED.store(false, Ordering::Release);
+    }
+    check(code)
 }

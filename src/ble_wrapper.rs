@@ -38,6 +38,12 @@ fn characteristic_uuid(characteristic: Characteristic) -> BleUuid {
         Characteristic::Status => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26ab"),
         Characteristic::Mode => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26ac"),
         Characteristic::Commit => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26ad"),
+        Characteristic::Identity => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26ae"),
+        Characteristic::EnterpriseChain => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26af"),
+        Characteristic::EnterpriseKey => uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26b0"),
+        Characteristic::EnterpriseKeyPassphrase => {
+            uuid128!("beb5483e-36e1-4688-b7f5-ea07361b26b1")
+        }
     }
 }
 
