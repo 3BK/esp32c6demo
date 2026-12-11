@@ -1,9 +1,6 @@
 name: Build ESP32-C6 Firmware
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       esp_idf_version:
