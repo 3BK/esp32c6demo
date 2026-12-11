@@ -89,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           source "$HOME/export-esp.sh"
+          rustc --version
+          rustup toolchain list
           cargo build --target riscv32imac-esp-espidf --release
 
           mkdir -p dist
