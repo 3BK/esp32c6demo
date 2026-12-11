@@ -1,7 +1,6 @@
 name: Build ESP32-C6 Firmware
 
 on:
-  pull_request:
   workflow_dispatch:
     inputs:
       esp_idf_version:
@@ -131,10 +130,24 @@ jobs:
         run: cargo-audit audit --file Cargo.lock
 
   firmware:
-    name: Build ESP32-C6 firmware
+    name: Build ESP32-C6 firmware (${{ matrix.ble }} BLE layer)
     needs: [contracts, host-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # The raw-NimBLE adapter (feature ble-idf) has never been compiled by its author. It is built
+    # here so the first run reports whether it compiles, but it cannot fail the workflow and its
+    # output is never uploaded. See docs/BLE-LAYER.md.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ble: esp32-nimble
+            features: ""
+            experimental: false
+          - ble: idf
+            features: "--features ble-idf"
+            experimental: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -219,10 +232,11 @@ jobs:
       # standard library; it is scoped to this one step and is a no-op on a nightly override.
       # linker, MCU and ESP-IDF version come from .cargo/config.toml (or the dispatch input);
       # sdkconfig.defaults is picked up by esp-idf-sys automatically.
-      - name: Build release firmware (default features only)
+      - name: Build release firmware (no insecure-lab; BLE adapter per matrix)
         env:
           RUSTC_BOOTSTRAP: "1"
-        run: cargo fw --locked
+          BLE_FEATURES: ${{ matrix.features }}
+        run: cargo fw --locked $BLE_FEATURES
 
       # Kconfig silently ignores unknown symbols, so confirm what really reached the generated
       # sdkconfig. Three tiers: REQUIRED settings fail the build if absent; FORBIDDEN settings
@@ -256,12 +270,13 @@ jobs:
           require "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y"
           require "CONFIG_LIBC_NEWLIB=y"
           forbid BT_NIMBLE_SM_LEGACY
+          forbid BT_NIMBLE_NVS_PERSIST
           forbid MBEDTLS_CHACHA20_C
           forbid MBEDTLS_POLY1305_C
           forbid MBEDTLS_SSL_PROTO_DTLS
           forbid MBEDTLS_SSL_RENEGOTIATION
           advise "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y"
-          advise "CONFIG_BT_NIMBLE_NVS_PERSIST=y"
+          advise "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1"
           advise "CONFIG_MBEDTLS_HAVE_TIME_DATE=y"
           advise "CONFIG_MBEDTLS_SSL_PROTO_TLS1_2=y"
           advise "CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y"
@@ -271,6 +286,7 @@ jobs:
           exit "$fail"
 
       - name: Create flash images, checksums and build record
+        if: ${{ !matrix.experimental }}
         shell: bash
         run: |
           set -euo pipefail
@@ -308,6 +324,9 @@ jobs:
             echo "ldproxy:        ${LDPROXY_VERSION}"
             echo "espflash:       $(espflash --version)"
             echo "features:       default (insecure-lab NOT enabled)"
+            echo "ble-layer:      ${{ matrix.ble }}"
+            echo "event:          ${{ github.event_name }}"
+            echo "provenance:     unsigned build; flash only artifacts of a push to the protected main branch"
             echo "checksums:      SHA384SUMS (CNSA 1.0 hash) and SHA256SUMS (convenience)"
           } > dist/BUILD-INFO.txt
           (cd dist && find . -maxdepth 1 -type f ! -name 'SHA*SUMS' -printf '%f\n' | sort | xargs sha384sum > SHA384SUMS)
@@ -316,9 +335,10 @@ jobs:
           cat dist/SHA384SUMS
 
       - name: Upload firmware artifact
+        if: ${{ !matrix.experimental }}
         uses: actions/upload-artifact@v7
         with:
-          name: esp32c6-freertos-demo-firmware
+          name: esp32c6-freertos-demo-firmware-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
