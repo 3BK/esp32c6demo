@@ -2,6 +2,27 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-11
+
+Toolchain and platform release: stable Rust, current ESP-IDF, current tools and actions. No change to the BLE
+or telemetry contracts (still 1.1.0) and no change to firmware behaviour. Findings F-31 to F-43 in
+[docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md).
+
+### Changed
+- Rust: pinned nightly -> **stable 1.100.1**; edition 2021 -> 2024; `rust-version = "1.100"`; resolver 3 (`rust-toolchain.toml`, `Cargo.toml`).
+- ESP-IDF: v5.5.5 -> **v6.0.3** (FreeRTOS and NimBLE as bundled), newlib selected explicitly (`.cargo/config.toml`, `sdkconfig.defaults`).
+- `.cargo/config.toml`: no global `[unstable]` and no default target; firmware builds use the `cargo fw`, `fw-dev` and `fw-flash` aliases; linker set under the explicit target triple; ESP-IDF pin is overridable by environment.
+- `.github/workflows/build.yml`: toolchain installed with `rustup`; `RUSTC_BOOTSTRAP` scoped to the firmware build step; runner pinned to `ubuntu-24.04`; `actions/cache@v6`; manual inputs `esp_idf_version` and `rust_toolchain`; ESP-IDF cache; generated-`sdkconfig` verification; richer `BUILD-INFO.txt`; host tests no longer need a target flag.
+- `Cargo.toml`: version 0.3.0; dependency requirements unchanged (`esp-idf-svc` 0.53, `esp32-nimble` 0.13, `embedded-svc` 0.29).
+- `Cargo.lock`: root package version only. The lock already held the newest set that resolves.
+- `.github/dependabot.yml`: ignores the `esp-idf-*` 0.54/0.48/0.39 line, which `esp32-nimble` 0.13 cannot use.
+- `scripts/validate_contracts.py`: checks toolchain, ESP-IDF and crate pins against docs and workflow; one `esp-idf-*` version in the lock; `RUSTC_BOOTSTRAP` confined to one place; no `ubuntu-latest`.
+- Documentation: README, BUILD-AND-TEST (version baseline), ARCHITECTURE, SECURITY-AND-COMPLIANCE (R11 to R13), REQUIREMENTS-TRACEABILITY (REQ-BLD-003, REQ-BLD-004), OPERATIONS (HAT-9), REVIEW-FINDINGS, SECURITY.
+
+### Not changed, by design
+- `esp-idf-svc` 0.54.2, `esp-idf-sys` 0.39.0 and `esp-idf-hal` 0.48.0 (latest) are **not** used: `esp32-nimble` 0.13.0 requires `esp-idf-svc ^0.53.0` (see BUILD-AND-TEST).
+- ESP-IDF v6.1.1 (latest stable) is not the default: the locked `esp-idf-sys` documents compatibility with 6.0 only. Selectable with `ESP_IDF_VERSION=v6.1.1`.
+
 ## [0.2.0] - 2026-12-11
 
 Hardening, build and test-structure release. **Breaking:** provisioning clients must now pair, an

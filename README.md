@@ -24,25 +24,40 @@ posts a small JSON telemetry sample to the configured endpoint.
 | `.github/workflows/build.yml` | CI: contracts, host tests, dependency audit, firmware build, artifacts. |
 | `docs/` | Architecture, build and test, security and compliance, traceability, operations, review findings. |
 
+## Platform baseline
+
+| | |
+|---|---|
+| Rust | stable **1.100.1**, edition 2024 (see the `RUSTC_BOOTSTRAP` note below) |
+| RTOS / SDK | ESP-IDF **v6.0.3** (FreeRTOS and NimBLE as bundled), newlib C library |
+| Crates | `esp-idf-svc` 0.53, `esp32-nimble` 0.13 (the newest set that resolves; see [BUILD-AND-TEST](docs/BUILD-AND-TEST.md#version-baseline-checked-2026-12-11)) |
+
+The full table, including what is newer but cannot be used yet and why, is in
+[docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md).
+
 ## Quick start
 
 Prerequisites: `rustup`, a C toolchain, `cmake`, `ninja`, `python3` with `venv`, `git`, `libclang`
 (the ESP-IDF build downloads its own RISC-V GCC and ESP-IDF sources through `embuild`).
+`rustup` installs the pinned stable toolchain and `rust-src` from `rust-toolchain.toml`.
 
 ```bash
 cargo install ldproxy espflash --locked      # one-time tools
-cargo build --release                        # target, build-std, MCU and ESP-IDF version come from .cargo/config.toml
-espflash flash --monitor --chip esp32c6 target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo
+export RUSTC_BOOTSTRAP=1                     # needed to build std for this Tier-3 target on stable Rust
+cargo fw --locked                            # release build for the ESP32-C6 (alias, see .cargo/config.toml)
+cargo fw-flash                               # build, flash and open the serial monitor
 ```
 
-Run the unit tests on your workstation (no hardware, no ESP-IDF):
+`RUSTC_BOOTSTRAP=1` lets a stable Rust use the unstable `-Zbuild-std` feature the `riscv32imac-esp-espidf`
+target requires. The Rust project does not support that outside building the standard library, so it is
+scoped to the firmware build only and documented in [docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md#the-stable-toolchain-and-rustc_bootstrap),
+which also describes the pinned-nightly fallback.
+
+Run the unit tests on your workstation (no hardware, no ESP-IDF, no `RUSTC_BOOTSTRAP`):
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --lib --tests
+cargo test --lib --tests
 ```
-
-Change `x86_64-unknown-linux-gnu` to your host triple on other platforms. Details:
-[docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md).
 
 ## Provisioning in one minute
 

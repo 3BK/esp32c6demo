@@ -1,4 +1,10 @@
-# Same nightly the CI workflow was already pinned to. Bump deliberately.
+# Latest stable Rust at the time of writing (released 2026-11-27).
+# Keep in sync with RUST_TOOLCHAIN in .github/workflows/build.yml
+# (scripts/validate_contracts.py fails CI if they differ).
+#
+# `rust-src` is required because the *-esp-espidf targets are Tier 3: the standard
+# library is built from source (-Zbuild-std). See docs/BUILD-AND-TEST.md.
 [toolchain]
-channel = "nightly-2026-09-05"
-components = ["rust-src"]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rust-src", "rustfmt", "clippy"]

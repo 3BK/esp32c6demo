@@ -1,14 +1,15 @@
 [package]
 name = "esp32c6-freertos-demo"
-version = "0.2.0"
-edition = "2021"
-resolver = "2"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.100"
+resolver = "3"
 description = "ESP32-C6 FreeRTOS demo: authenticated BLE Wi-Fi provisioning and HTTPS telemetry"
 publish = false
 
 [features]
 default = []
-# LAB ONLY: also permits open Wi-Fi networks and plain http:// telemetry URLs.
+# LAB ONLY: also permits open Wi-Fi networks and plain-HTTP telemetry URLs.
 # Never enable for release builds (CI builds default features only).
 insecure-lab = []
 
@@ -27,7 +28,12 @@ debug = true
 opt-level = "z"
 
 # ESP-IDF crates only build for the ESP-IDF target. Keeping them target-specific
-# lets `cargo test`/`cargo clippy` run for the library on a normal host.
+# lets `cargo test` / `cargo clippy` run for the library on a normal host.
+#
+# VERSION PIN (checked 2026-12-11): esp32-nimble 0.13.0, the latest release, depends on
+# `esp-idf-svc ^0.53.0`. Cargo cannot link two esp-idf-sys versions into one build, so
+# esp-idf-svc 0.54.x (esp-idf-sys 0.39, esp-idf-hal 0.48) cannot be used until esp32-nimble
+# moves to it. This is the newest set that resolves. See docs/BUILD-AND-TEST.md.
 [target.'cfg(target_os = "espidf")'.dependencies]
 anyhow = "1"
 embedded-svc = "0.29"
