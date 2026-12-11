@@ -8,8 +8,8 @@
 //! Replacing the BLE library therefore changes one adapter file, not the rules.
 
 use crate::config::{
-    is_commit_command, CommitError, ConfigError, ConfigField, DeviceConfig, Provisioning,
-    ProvisioningState, UpdateOutcome,
+    CommitError, ConfigError, ConfigField, DeviceConfig, Provisioning, ProvisioningState,
+    UpdateOutcome, is_commit_command,
 };
 use crate::contract::{
     ATT_APP_BAD_COMMAND, ATT_APP_PERSIST_FAILED, ATT_INSUFFICIENT_AUTHENTICATION,
@@ -175,7 +175,9 @@ pub struct Rejection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteOutcome {
     /// The value was staged in RAM (`changed` is false when it equalled the staged value).
-    Staged { changed: bool },
+    Staged {
+        changed: bool,
+    },
     /// The configuration was validated, persisted and locked.
     Committed,
     Rejected(Rejection),
