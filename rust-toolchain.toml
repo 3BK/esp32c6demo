@@ -1,0 +1,4 @@
+# Same nightly the CI workflow was already pinned to. Bump deliberately.
+[toolchain]
+channel = "nightly-2026-09-05"
+components = ["rust-src"]

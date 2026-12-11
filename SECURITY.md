@@ -1,0 +1,25 @@
+# Security policy
+
+## Supported versions
+
+| Version | Supported |
+|---------|-----------|
+| 0.2.x | yes |
+| 0.1.x | no (see docs/REVIEW-FINDINGS.md) |
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a suspected vulnerability.
+
+- Use GitHub's private vulnerability reporting for this repository (Security tab > Report a vulnerability), or
+- contact: **[repository owner to complete: security contact address]**.
+
+Include the firmware version or commit, the steps to reproduce, and the expected impact. Do not include
+real Wi-Fi credentials or production endpoints in reports.
+
+Response targets and disclosure timelines: **[repository owner to define]**.
+
+## Scope notes
+
+This is demo firmware. Known limitations and hardening guidance are in
+[docs/SECURITY-AND-COMPLIANCE.md](docs/SECURITY-AND-COMPLIANCE.md).
