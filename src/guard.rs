@@ -20,7 +20,9 @@ fn doubled(base_ms: u64, steps: u32, max_ms: u64) -> u64 {
 pub enum GuardEvent {
     None,
     /// Advertising must stop for `duration_ms`; the pairing passkey should be rotated.
-    LockoutStarted { duration_ms: u64 },
+    LockoutStarted {
+        duration_ms: u64,
+    },
 }
 
 /// Limits repeated pairing attempts. After `MAX_PAIRING_FAILURES` consecutive failures the device
@@ -71,7 +73,11 @@ impl PairingGuard {
         if self.failures < MAX_PAIRING_FAILURES {
             return GuardEvent::None;
         }
-        let duration_ms = doubled(PAIRING_LOCKOUT_BASE_MS, self.lockouts, PAIRING_LOCKOUT_MAX_MS);
+        let duration_ms = doubled(
+            PAIRING_LOCKOUT_BASE_MS,
+            self.lockouts,
+            PAIRING_LOCKOUT_MAX_MS,
+        );
         self.lockouts = self.lockouts.saturating_add(1);
         self.failures = 0;
         self.locked_until_ms = Some(now_ms.saturating_add(duration_ms));
