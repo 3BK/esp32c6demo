@@ -1,5 +1,5 @@
 {
-  "contractVersion": "1.1.0",
+  "contractVersion": "2.0.0",
   "targetDevice": "esp32c6-devkitc-1-n8",
   "advertisedName": "ESP32C6-PROV",
   "serviceUuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b",
@@ -7,7 +7,19 @@
     "pairing": "LE Secure Connections, MITM protected, bonded",
     "ioCapability": "DisplayOnly",
     "passkey": "6 digits, random on every boot, printed on the serial console only",
-    "linkRequirement": "encrypted and authenticated"
+    "linkRequirement": "encrypted and authenticated",
+    "cnsaNote": "BLE pairing uses P-256 and 128-bit AES and cannot meet CNSA 1.0; see docs/CNSA-ALIGNMENT.md"
+  },
+  "provisioning": {
+    "writeOnce": true,
+    "model": "stage in RAM, then one validated, persisted commit that locks the device",
+    "requiredFields": ["wifi_ssid", "wifi_password", "telemetry_url"],
+    "optionalFields": ["wifi_mode"],
+    "defaultWifiMode": "wpa3",
+    "commitCharacteristic": "provisioning_commit",
+    "afterCommit": "every write is rejected; BLE advertising stops",
+    "changeRequires": "physical factory reset: hold the BOOT button (GPIO9) for 10 s while running",
+    "states": ["unprovisioned", "locked", "fault"]
   },
   "limits": {
     "ssidMaxBytes": 32,
@@ -15,14 +27,17 @@
     "passphraseMaxBytes": 63,
     "passphraseHexBytes": 64,
     "telemetryUrlMaxBytes": 255,
-    "writeMaxBytes": 512
+    "writeMaxBytes": 512,
+    "factoryResetHoldMs": 10000
   },
   "nvsPersistence": {
     "namespace": "app_cfg",
     "keys": {
       "ssid": "wifi_ssid",
       "password": "wifi_pass",
-      "telemetryUrl": "telem_url"
+      "mode": "wifi_mode",
+      "telemetryUrl": "telem_url",
+      "provisioned": "prov_done"
     }
   },
   "characteristics": [
@@ -32,7 +47,7 @@
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "normalization": "trim_whitespace",
-      "validation": "at most 32 bytes, no control characters; empty clears the SSID"
+      "validation": "at most 32 bytes, no control characters; empty clears the staged value"
     },
     {
       "name": "wifi_password",
@@ -40,15 +55,33 @@
       "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "normalization": "trim_crlf_only",
-      "validation": "8-63 printable ASCII characters or 64 hex digits; empty rejected"
+      "validation": "8-63 printable ASCII characters; 64 hex digits only in wpa2 mode; empty rejected"
+    },
+    {
+      "name": "wifi_mode",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ac",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "utf-8",
+      "normalization": "trim_whitespace, case-insensitive",
+      "allowedValues": ["wpa3", "wpa2"],
+      "default": "wpa3",
+      "validation": "wpa3 = WPA3-Personal (SAE) minimum; wpa2 = WPA2-Personal minimum"
     },
     {
       "name": "telemetry_url",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26aa",
-      "properties": ["READ", "READ_ENC", "READ_AUTHEN", "WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
       "normalization": "trim_whitespace",
-      "validation": "empty (telemetry off) or https:// URL, at most 255 printable ASCII bytes, no embedded credentials"
+      "validation": "https:// URL, at most 255 printable ASCII bytes, no embedded credentials; empty clears the staged value"
+    },
+    {
+      "name": "provisioning_commit",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ad",
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
+      "encoding": "utf-8",
+      "commandValue": "commit",
+      "validation": "exact payload only; requires SSID, passphrase and URL to be staged; validates all fields together, persists, then locks"
     },
     {
       "name": "wifi_status",
@@ -56,6 +89,8 @@
       "properties": ["READ", "READ_ENC", "READ_AUTHEN", "NOTIFY"],
       "encoding": "utf-8",
       "allowedValues": [
+        "unprovisioned",
+        "fault",
         "disconnected",
         "connecting:<ssid>",
         "connected:<ipv4>",
