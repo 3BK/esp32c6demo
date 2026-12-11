@@ -1,123 +1,231 @@
 name: Build ESP32-C6 Firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the workflow only reads the repository.
 permissions:
   contents: read
-  pull-requests: write
-  
-on:
-  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  GIT_DEFAULT_HASH: sha256
+  # Keep RUST_TOOLCHAIN in sync with rust-toolchain.toml.
+  RUST_TOOLCHAIN: nightly-2026-09-05
+  ESP_TARGET: riscv32imac-esp-espidf
+  HOST_TARGET: x86_64-unknown-linux-gnu
+  # Pinned tool versions (supply-chain control; Dependabot does not track these).
+  LDPROXY_VERSION: "0.3.5"
+  ESPFLASH_VERSION: "4.7.0"
+  CARGO_AUDIT_VERSION: "0.23.0"
 
 jobs:
-  build-esp32c6:
+  contracts:
+    name: Contracts, traceability and consistency
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Validate firmware contracts
-        shell: bash
+      - name: Record repository object format
+        run: git rev-parse --show-object-format || echo "unknown"
+
+      - name: Validate contracts, Rust constants, lockfile and traceability
+        run: python3 scripts/validate_contracts.py
+
+  host-tests:
+    name: Host unit tests (tests/ directory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
         run: |
-          set -euo pipefail
-          python3 - <<'EOF'
-          import json
-          from pathlib import Path
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev
 
-          ble_path = Path("contracts/ble-provisioning-contract.json")
-          telem_path = Path("contracts/http-telemetry-contract.json")
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rust-src
 
-          assert ble_path.is_file(), f"Missing {ble_path}"
-          assert telem_path.is_file(), f"Missing {telem_path}"
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
 
-          ble = json.loads(ble_path.read_text(encoding="utf-8"))
-          assert ble.get("advertisedName") == "ESP32C6-PROV"
-          assert ble.get("serviceUuid") == "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
+      # rustfmt/clippy are not guaranteed to exist for every nightly date, so they
+      # are installed best-effort and run as advisory checks. Make them blocking by
+      # removing `continue-on-error` after the first green run on your runners.
+      - name: Install rustfmt and clippy (best effort)
+        continue-on-error: true
+        run: rustup component add rustfmt clippy
 
-          nvs = ble.get("nvsPersistence", {})
-          assert nvs.get("namespace") == "app_cfg"
-          assert nvs.get("keys") == {
-              "ssid": "wifi_ssid",
-              "password": "wifi_pass",
-              "telemetryUrl": "telem_url",
-          }
+      - name: rustfmt (advisory)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
 
-          chars = ble.get("characteristics", [])
-          by_name = {c.get("name"): c for c in chars}
-          assert set(by_name.keys()) == {
-              "wifi_ssid",
-              "wifi_password",
-              "telemetry_url",
-              "wifi_status",
-          }
-          assert by_name["wifi_ssid"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26a8"
-          assert by_name["wifi_password"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26a9"
-          assert by_name["telemetry_url"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26aa"
-          assert by_name["wifi_status"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26ab"
+      - name: clippy (advisory)
+        continue-on-error: true
+        run: cargo clippy --locked --target "$HOST_TARGET" --lib --tests -- -D warnings
 
-          telem = json.loads(telem_path.read_text(encoding="utf-8"))
-          transport = telem.get("transport", {})
-          assert transport.get("method") == "POST"
-          assert transport.get("contentType") == "application/json"
-          assert transport.get("requiresContentLength") is True
-          assert telem.get("required") == ["device", "tick"]
-          assert telem.get("additionalProperties") is False
-          assert telem.get("properties", {}).get("device", {}).get("const") == "esp32c6-devkitc-1-n8"
-          assert telem.get("properties", {}).get("tick", {}).get("type") == "integer"
+      - name: Unit tests (default features)
+        run: cargo test --locked --target "$HOST_TARGET" --lib --tests
 
-          print("Contract validation passed: BLE provisioning and HTTP telemetry contracts.")
-          EOF
+      - name: Unit tests (insecure-lab feature, lab policy branches)
+        run: cargo test --locked --target "$HOST_TARGET" --features insecure-lab --lib --tests
+
+  audit:
+    name: Dependency audit (RustSec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo-audit
+        id: cache-audit
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-${{ env.CARGO_AUDIT_VERSION }}
+
+      # Run from the temp dir so the repo's rust-toolchain.toml does not apply.
+      - name: Install cargo-audit
+        if: steps.cache-audit.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+
+      - name: Audit Cargo.lock
+        run: cargo-audit audit --file Cargo.lock
+
+  firmware:
+    name: Build ESP32-C6 firmware
+    needs: [contracts, host-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install ESP-IDF build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             git wget flex bison gperf python3 python3-pip python3-venv \
             cmake ninja-build ccache libffi-dev libssl-dev dfu-util \
             libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
 
       - name: Install Rust toolchain
-
         uses: dtolnay/rust-toolchain@master
         with:
-         toolchain: nightly-2026-09-05
-         components: rust-src
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rust-src
 
-      - name: Install espup, espflash, and ESP32-C6 toolchain
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: Cache build tools (ldproxy, espflash)
+        id: cache-tools
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/bin/ldproxy
+            ~/.cargo/bin/espflash
+          key: esp-tools-${{ runner.os }}-ldproxy-${{ env.LDPROXY_VERSION }}-espflash-${{ env.ESPFLASH_VERSION }}-${{ env.RUST_TOOLCHAIN }}
+
+      # Run from the temp dir so the repo's rust-toolchain.toml does not apply.
+      - name: Install ldproxy and espflash (pinned, --locked)
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
         run: |
-          cargo install espup espflash --locked
-          espup install --targets esp32c6 --log-level info
+          cargo install ldproxy --version "$LDPROXY_VERSION" --locked
+          cargo install espflash --version "$ESPFLASH_VERSION" --locked
 
-      - name: Build firmware and generate flash images for ESP32-C6
+      - name: Show tool versions
+        run: |
+          rustc --version
+          cargo --version
+          espflash --version
+          command -v ldproxy
+
+      # The linker, build-std, MCU and ESP-IDF version come from .cargo/config.toml;
+      # sdkconfig.defaults is picked up by esp-idf-sys automatically.
+      - name: Build release firmware (default features only)
+        run: cargo build --locked --release --target "$ESP_TARGET"
+
+      - name: Create flash images, checksums and build record
         shell: bash
         run: |
           set -euo pipefail
-          source "$HOME/export-esp.sh"
-          command -v riscv32-esp-elf-gcc
-          riscv32-esp-elf-gcc --version
-          cat "$HOME/export-esp.sh"
-          find "$HOME/.espressif" -name 'riscv32-esp-elf-gcc' 2>/dev/null || true
-          rustc --version
-          rustup toolchain list
-          env | grep -E 'RUST|ESP|IDF|CARGO' || true
-          cargo +nightly-2026-09-05 build \
-            -Z build-std=std,panic_abort \
-            --target riscv32imac-esp-espidf \
-            --release
-
+          ELF="target/${ESP_TARGET}/release/esp32c6-freertos-demo"
+          test -f "$ELF"
           mkdir -p dist
-          ELF_PATH="target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo"
-          APP_BIN_PATH="dist/esp32c6-freertos-demo-app.bin"
-          MERGED_BIN_PATH="dist/esp32c6-freertos-demo-merged-0x0.bin"
+          cp "$ELF" dist/esp32c6-freertos-demo.elf
 
-          cp "$ELF_PATH" "dist/esp32c6-freertos-demo.elf"
-          espflash save-image --chip esp32c6 --flash-size 8mb "$ELF_PATH" "$APP_BIN_PATH"
-          espflash save-image --merge --chip esp32c6 --flash-size 8mb "$ELF_PATH" "$MERGED_BIN_PATH"
+          # Prefer the bootloader and partition table built from this project's
+          # sdkconfig; fall back to espflash's bundled defaults with a warning.
+          BOOT="$(find "target/${ESP_TARGET}/release/build" -type f -path '*/out/build/bootloader/bootloader.bin' -print -quit)"
+          PART="$(find "target/${ESP_TARGET}/release/build" -type f -path '*/out/build/partition_table/partition-table.bin' -print -quit)"
+          EXTRA=()
+          if [[ -n "$BOOT" && -n "$PART" ]]; then
+            EXTRA=(--bootloader "$BOOT" --partition-table "$PART")
+          else
+            echo "::warning::Project-built bootloader/partition table not found; using espflash bundled defaults for the merged image."
+          fi
+
+          espflash save-image --chip esp32c6 --flash-size 8mb "$ELF" dist/esp32c6-freertos-demo-app.bin
+          espflash save-image --merge --chip esp32c6 --flash-size 8mb "${EXTRA[@]}" "$ELF" dist/esp32c6-freertos-demo-merged-0x0.bin
+
+          cp Cargo.lock dist/Cargo.lock
+          {
+            echo "commit:        ${GITHUB_SHA}"
+            echo "ref:           ${GITHUB_REF}"
+            echo "run:           ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+            echo "object-format: $(git rev-parse --show-object-format 2>/dev/null || echo unknown)"
+            echo "rustc:         $(rustc --version)"
+            echo "cargo:         $(cargo --version)"
+            echo "espflash:      $(espflash --version)"
+            echo "esp-idf:       $(grep -E '^ESP_IDF_VERSION' .cargo/config.toml)"
+            echo "features:      default (insecure-lab NOT enabled)"
+          } > dist/BUILD-INFO.txt
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
+          cat dist/SHA256SUMS
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: esp32c6-freertos-demo-firmware
           path: dist/
+          if-no-files-found: error
           retention-days: 14
