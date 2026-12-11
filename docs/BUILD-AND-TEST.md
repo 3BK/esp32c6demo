@@ -18,13 +18,13 @@ ESP-IDF version and locked crate versions listed here match the repository.
 | `embedded-svc` | 0.29.0 | 0.29.0 (9 Mar 2026) | Latest. |
 | `embuild` (build script) | 0.33.7 | 0.33.7 (20 Oct 2026) | Latest. |
 | `ldproxy` | 0.3.5 | 0.3.5 (16 Jul 2026) | Pinned in `build.yml`. |
-| `espflash` | 4.7.0 | 4.7.0 (29 Oct 2026) | Pinned in `build.yml`; needs Rust 1.95 or newer to compile. |
+| `espflash` | 4.7.0 | 4.7.0 (29 Oct 2026) | Pinned in `build.yml`; needs Rust 1.95 or newer to compile from source. |
 | `cargo-audit` | 0.23.0 | 0.23.0 (10 Nov 2026) | Pinned in `build.yml`. |
 | GitHub Actions | `actions/checkout@v7`, `actions/cache@v6`, `actions/upload-artifact@v7` | v7.0.1, v6.1.0, v7.0.2 | Major tags, tracked by Dependabot. |
 | Runner image | `ubuntu-24.04` | `ubuntu-latest` is now 26.04 | Pinned on purpose: the ESP-IDF tooling creates a Python virtual environment from the system `python3`, and a newer system Python than the ESP-IDF release was tested with is a known way to break that step. |
 
-Transitive crates are exactly those in `Cargo.lock` (unchanged from 0.2.0 apart from the root package
-version). Refresh them deliberately with `cargo update` and review the diff; Dependabot proposes updates.
+Transitive crates are exactly those in `Cargo.lock` (unchanged from the uploaded original apart from the root
+package version). Refresh them deliberately with `cargo update` and review the diff; Dependabot proposes updates.
 
 ### Why the `esp-idf-svc` 0.54 line is not used yet
 
@@ -63,11 +63,10 @@ standard library, so treat this as a deliberate, documented exception:
 
 **Fallback if the stable build fails:** use a pinned nightly. Run the workflow manually
 (Actions > Build ESP32-C6 Firmware > Run workflow) with `rust_toolchain` set to a nightly date, or set
-`channel = "nightly-YYYY-MM-DD"` in `rust-toolchain.toml` and `RUST_TOOLCHAIN` in `build.yml`. The previous
-pin, `nightly-2026-09-05`, is a known starting point. Avoid nightlies from 2026-10-08 onward until
-rust-lang/rust#164177 is resolved: it reported an internal compiler error building `std` for this
-target with `esp-idf-svc` 0.53.0 (open when checked, 11 Dec 2026). Check that issue before moving to
-Rust 1.101.
+`channel = "nightly-YYYY-MM-DD"` in `rust-toolchain.toml` and `RUST_TOOLCHAIN` in `build.yml`. A nightly from
+before 2026-10-08, for example `nightly-2026-09-05`, is a known starting point. Avoid nightlies from 2026-10-08
+onward until rust-lang/rust#164177 is resolved: it reported an internal compiler error building `std` for this
+target with `esp-idf-svc` 0.53.0 (open when checked, 11 Dec 2026). Check that issue before moving to Rust 1.101.
 
 ## Build the firmware
 
@@ -93,7 +92,7 @@ ESP_IDF_VERSION=v6.1.1 cargo fw --locked
 
 The variable overrides `.cargo/config.toml`. In CI use the `esp_idf_version` input of the manual run.
 After a change, rerun the hardware acceptance tests ([OPERATIONS.md](OPERATIONS.md)): ESP-IDF 6.x changed
-Bluetooth, mbedTLS and libc defaults, and a Kconfig symbol that no longer exists is ignored silently.
+Bluetooth, Mbed TLS and libc defaults, and a Kconfig symbol that no longer exists is ignored silently.
 That is why CI checks the generated `sdkconfig` (below).
 
 ### C library: newlib, not picolibc
@@ -118,8 +117,9 @@ Linux, macOS and Windows. The ESP-IDF crates are target-specific dependencies an
 
 | File | Covers |
 |------|--------|
-| `tests/provisioning_validation.rs` | SSID, passphrase and URL validation |
-| `tests/config_updates.rs` | untrusted writes, revisions, NVS restore, redaction |
+| `tests/provisioning_validation.rs` | SSID, passphrase, Wi-Fi mode and URL validation |
+| `tests/provisioning_lifecycle.rs` | staging, commit, write-once lock, loading from storage, redaction |
+| `tests/factory_reset.rs` | button-hold timer |
 | `tests/telemetry_and_status.rs` | status strings, security selection, payload, redaction, posting policy |
 | `tests/contract_consistency.rs` | Rust constants versus the JSON contracts |
 | `tests/common/mod.rs` | synthetic fixtures only |
@@ -143,19 +143,28 @@ Permissions: `contents: read` only. Runner: `ubuntu-24.04`.
 
 | Job | What it does | Blocking |
 |-----|--------------|----------|
-| `contracts` | `scripts/validate_contracts.py`: contracts, Rust constants, lockfile versus manifest, single `esp-idf-*` versions, toolchain and ESP-IDF pins versus docs, workflow policy, hygiene, traceability | yes |
+| `contracts` | `scripts/validate_contracts.py`: contracts, Rust constants, lockfile versus manifest, single `esp-idf-*` versions, toolchain and ESP-IDF pins versus docs, workflow policy, `unsafe` hygiene, CNSA documentation, traceability | yes |
 | `host-tests` | rustfmt and clippy (advisory), unit tests with default features and with `insecure-lab` | tests: yes |
 | `audit` | `cargo-audit` against `Cargo.lock` | yes |
-| `firmware` | resolves and validates the version inputs, installs the toolchain, caches ESP-IDF and tools, `cargo fw --locked`, **verifies the generated `sdkconfig`**, flash images, checksums, build record, artifact upload | yes (needs `contracts` and `host-tests`) |
+| `firmware` | resolves and validates the version inputs, installs the toolchain, caches ESP-IDF and tools, `cargo fw --locked`, **verifies the generated `sdkconfig`**, flash images, SHA-384 and SHA-256 checksums, build record, artifact upload | yes (needs `contracts` and `host-tests`) |
 
-The `sdkconfig` check fails the build if `CONFIG_BT_NIMBLE_ENABLED=y`, `CONFIG_BT_NIMBLE_SM_SC=y`,
-`# CONFIG_BT_NIMBLE_SM_LEGACY is not set`, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y` or `CONFIG_LIBC_NEWLIB=y`
-is missing, and warns for four further settings. If a future ESP-IDF renames one of these symbols, the
-build fails closed and you decide, instead of silently losing the setting. If CI cannot find the generated
-`sdkconfig`, it warns and continues.
+### The `sdkconfig` check (three tiers)
+
+Kconfig silently ignores unknown symbols, so the firmware job inspects the generated `sdkconfig`:
+
+| Tier | Settings | Result |
+|------|----------|--------|
+| Required | `CONFIG_BT_NIMBLE_ENABLED=y`, `CONFIG_BT_NIMBLE_SM_SC=y`, `# CONFIG_BT_NIMBLE_SM_LEGACY is not set`, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y`, `CONFIG_LIBC_NEWLIB=y` | build fails if absent |
+| Forbidden | `BT_NIMBLE_SM_LEGACY`, `MBEDTLS_CHACHA20_C`, `MBEDTLS_POLY1305_C`, `MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_RENEGOTIATION` | build fails if `=y`; "confirmed off" if explicitly unset; a notice if the symbol does not exist in this ESP-IDF |
+| Advisory | NimBLE security and bond storage, TLS 1.2 and 1.3, client-only TLS, WPA3 SAE, time and date checks, panic-reboot | warning if absent |
+
+A "does not exist" notice means the setting has no effect to check, not that the behaviour is as intended:
+ESP-IDF 6 uses Mbed TLS 4, whose symbol set differs from 5.x. The evidence for the negotiated TLS suite is the
+handshake capture in HAT-5.
 
 Artifact `esp32c6-freertos-demo-firmware` (14 days): `.elf`, `-app.bin`, `-merged-0x0.bin` (flash at offset
-`0x0`), `Cargo.lock`, `BUILD-INFO.txt` (commit, toolchain, ESP-IDF version, tools, features), `SHA256SUMS`.
+`0x0`), `Cargo.lock`, `BUILD-INFO.txt` (commit, toolchain, ESP-IDF version, tools, features), `SHA384SUMS`
+(CNSA 1.0 hash, use this one) and `SHA256SUMS` (convenience).
 
 Making rustfmt and clippy blocking: remove `continue-on-error` from those two steps once they pass.
 
@@ -177,11 +186,11 @@ Aligned with, not certified against:
 | Practice | How it is applied here |
 |----------|------------------------|
 | IEEE/ISO 12207 life cycle | requirements (RTM) -> architecture -> implementation -> verification -> maintenance (CHANGELOG, Dependabot) |
-| IEEE/ISO 29148 requirements | uniquely identified, verifiable requirements with methods in the RTM |
-| ISO/IEC/IEEE 42010 architecture | [ARCHITECTURE.md](ARCHITECTURE.md) with context, behaviour and decisions |
+| IEEE/ISO 29148 requirements | uniquely identified, verifiable requirements with methods in the RTM, generated from test names |
+| ISO/IEC/IEEE 42010 architecture | [ARCHITECTURE.md](ARCHITECTURE.md) with context, state machine, behaviour and decisions |
 | IEEE 1012 V&V | unit tests, contract validation, CI gates, hardware acceptance tests |
 | Configuration management (IEEE 828 / ISO 10007) | locked dependencies, pinned toolchain, ESP-IDF and tools, checksums and build record per artifact |
-| IEEE 1028 reviews | pull request template with a security and traceability checklist |
+| IEEE 1028 reviews | pull request template with a security, cryptography and traceability checklist |
 
 ## Troubleshooting
 
@@ -195,20 +204,25 @@ Aligned with, not certified against:
 | `libc/esp-idf-sys ... mismatch` | esp-idf-sys compares its symbol expectations with the `libc` crate; run `cargo update -p libc` and rebuild. |
 | libc or time_t type errors with ESP-IDF 6.x | The libc selection does not match: keep `CONFIG_LIBC_NEWLIB=y`, or follow the picolibc steps above. |
 | ESP-IDF install or Python virtual-environment step fails | A system Python newer than the ESP-IDF release supports (do not use `ubuntu-latest`); or a network issue. Set `ESP_IDF_TOOLS_INSTALL_DIR` to a persistent location. |
-| `sdkconfig lacks: ...` in CI | The setting did not reach the build: a renamed Kconfig symbol, or an ESP-IDF version change. Fix `sdkconfig.defaults` for that ESP-IDF version. |
+| `sdkconfig lacks required setting` / `forbidden setting` in CI | The setting did not reach the build, or a forbidden one is on: a renamed Kconfig symbol or an ESP-IDF version change. Fix `sdkconfig.defaults` for that ESP-IDF version. |
+| Rust errors in `src/firmware.rs` about `reject`, `security()`, `get_advertising().stop()`, `PinDriver::input` or `Send`/`Sync` on the NVS partition | These API uses could not be compiled here (see below). Check the `esp32-nimble` 0.13 and `esp-idf-svc` 0.53 documentation for the current names and adjust that one file; the library crate does not depend on them. |
 | Host tests try to build ESP-IDF | A `--target` for the ESP target was passed to `cargo test`; remove it. |
-| Wi-Fi does not start after provisioning | Passphrase rejected (see the console), or an access point mode this client configuration does not support (for example Enterprise/802.1X). |
+| Device boots into ROM download mode after a factory reset | The BOOT button was still held at restart. Release it when the console says so (GPIO9 low at reset selects download mode). |
 
 ## Verification status of this package at hand-off
 
-Run before delivery: `scripts/validate_contracts.py` (all checks passed, and fail on injected defects),
-parsing of every TOML, YAML and JSON file, execution of the workflow's version-resolution and `sdkconfig`
-shell logic against sample inputs, a line-by-line reference model of the validation logic against the test
-vectors, and a manual review of the Rust.
+Run before delivery: `scripts/validate_contracts.py` (all checks passed, and fail on injected defects), parsing of
+every TOML, YAML and JSON file, execution of the workflow's shell logic against sample inputs, a Python reference
+model of the validation and lifecycle logic checked against the same vectors as the unit tests, and a manual review
+of the Rust.
+
 **Not run** (no Rust toolchain or network access in the authoring environment): `cargo build`, `cargo test`,
-`cargo clippy`, `cargo fmt`, the ESP-IDF build, the GitHub Actions workflow, and any hardware test. In
-particular unverified: the stable-plus-`RUSTC_BOOTSTRAP` build, ESP-IDF 6.0.3 with the locked crate set, and
-that every Kconfig symbol in `sdkconfig.defaults` still exists in ESP-IDF 6.0.3.
+`cargo clippy`, `cargo fmt`, the ESP-IDF build, the GitHub Actions workflow, and any hardware test. In particular
+unverified: the stable-plus-`RUSTC_BOOTSTRAP` build; ESP-IDF 6.0.3 with the locked crate set; that every Kconfig
+symbol in `sdkconfig.defaults` exists in ESP-IDF 6.0.3; and these `src/firmware.rs` API uses: rejecting an ATT
+write from the `esp32-nimble` write callback (`args.reject()`), the BLE security builder calls, stopping
+advertising, `PinDriver::input` on GPIO9, using the NVS partition from the write callback (needs `Send + Sync`),
+`nvs_flash_deinit/erase`, `hal::reset::restart` and passing `None` as the Wi-Fi NVS partition.
 
 ## Sources (read 11 Dec 2026)
 
@@ -220,3 +234,4 @@ that every Kconfig symbol in `sdkconfig.defaults` still exists in ESP-IDF 6.0.3.
 - `esp32-nimble` 0.13.0 dependencies: <https://docs.rs/esp32-nimble>
 - Tools: <https://lib.rs/crates/ldproxy>, <https://crates.io/crates/espflash>, <https://docs.rs/crate/cargo-audit/latest>, <https://lib.rs/crates/embuild>
 - Actions: <https://github.com/actions/checkout/releases>, <https://github.com/actions/upload-artifact/releases>, <https://github.com/actions/cache>
+- Cryptography and Wi-Fi sources: see [CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md#sources)
