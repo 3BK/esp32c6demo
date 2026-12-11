@@ -7,13 +7,15 @@
 //!
 //! Modules:
 //! - [`contract`]: constants that mirror the JSON contracts in `contracts/`.
-//! - [`config`]: provisioning configuration model, normalisation, validation.
-//! - [`status`]: Wi-Fi status strings and Wi-Fi security selection.
+//! - [`config`]: validation and the write-once provisioning lifecycle.
+//! - [`status`]: status strings and Wi-Fi security selection (WPA3 / WPA2).
 //! - [`telemetry`]: telemetry payload, URL redaction and posting policy.
+//! - [`reset`]: the factory-reset button-hold timer.
 
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod contract;
+pub mod reset;
 pub mod status;
 pub mod telemetry;

@@ -16,8 +16,8 @@ fn main() -> anyhow::Result<()> {
 #[cfg(not(target_os = "espidf"))]
 fn main() {
     eprintln!(
-        "esp32c6-freertos-demo is firmware: build it with \
-         `cargo build --release --target riscv32imac-esp-espidf` (see docs/BUILD-AND-TEST.md)."
+        "esp32c6-freertos-demo is firmware: build it with `cargo fw --locked` \
+         (see docs/BUILD-AND-TEST.md)."
     );
     std::process::exit(2);
 }

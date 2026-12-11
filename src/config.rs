@@ -1,22 +1,36 @@
-//! Provisioning configuration model, normalisation and validation.
+//! Provisioning configuration model, validation and the write-once lifecycle.
 //!
-//! All data that arrives over BLE (or is read back from NVS) is untrusted. It
-//! is normalised and validated here, on the host-testable side, before it can
-//! reach the Wi-Fi stack, the HTTP client or flash.
+//! All data that arrives over BLE (or is read back from NVS) is untrusted. It is
+//! normalised and validated here, on the host-testable side, before it can reach
+//! the Wi-Fi stack, the HTTP client or flash.
+//!
+//! Lifecycle (REQ-PROV-008, REQ-PROV-009):
+//!
+//! ```text
+//!  Unprovisioned --stage*--> Unprovisioned --commit (validated, persisted)--> Locked
+//!        ^                                                                       |
+//!        +------------------------ factory reset (physical) ---------------------+
+//!  Faulted: a committed configuration was found but is invalid; nothing can be written.
+//! ```
+//!
+//! Values are only *staged* in RAM until `commit`; nothing is persisted and nothing
+//! reaches the Wi-Fi stack before then. After `commit` (or in `Faulted`) every write
+//! is rejected until a factory reset erases the stored configuration.
 
 use core::fmt;
 
 use crate::contract::{
-    MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MAX_WRITE_BYTES, MIN_PASSPHRASE_BYTES,
-    PSK_HEX_BYTES,
+    COMMIT_COMMAND, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MAX_WRITE_BYTES,
+    MIN_PASSPHRASE_BYTES, MODE_WPA2, MODE_WPA3, PSK_HEX_BYTES,
 };
 use crate::telemetry::redact_url;
 
-/// The three provisionable settings.
+/// The provisionable settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigField {
     Ssid,
     Password,
+    Mode,
     TelemetryUrl,
 }
 
@@ -27,7 +41,41 @@ impl ConfigField {
         match self {
             Self::Ssid => "Wi-Fi SSID",
             Self::Password => "Wi-Fi passphrase",
+            Self::Mode => "Wi-Fi security mode",
             Self::TelemetryUrl => "telemetry URL",
+        }
+    }
+}
+
+/// Wi-Fi security mode chosen at first use. WPA3 (SAE) is the default; WPA2 must be
+/// selected explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WifiMode {
+    #[default]
+    Wpa3,
+    Wpa2,
+}
+
+impl WifiMode {
+    /// Contract / NVS spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wpa3 => MODE_WPA3,
+            Self::Wpa2 => MODE_WPA2,
+        }
+    }
+
+    /// Case-insensitive, whitespace-trimmed parse of `wpa3` / `wpa2`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let value = raw.trim();
+        if value.eq_ignore_ascii_case(MODE_WPA3) {
+            Some(Self::Wpa3)
+        } else if value.eq_ignore_ascii_case(MODE_WPA2) {
+            Some(Self::Wpa2)
+        } else {
+            None
         }
     }
 }
@@ -41,11 +89,16 @@ pub enum ConfigError {
     ControlCharacter,
     PassphraseLength,
     PassphraseCharacters,
+    Wpa3Passphrase,
+    ModeInvalid,
     UrlTooLong,
     UrlInvalidCharacter,
     UrlScheme,
     UrlCredentials,
     UrlAuthority,
+    Incomplete,
+    Locked,
+    Faulted,
 }
 
 impl fmt::Display for ConfigError {
@@ -55,13 +108,20 @@ impl fmt::Display for ConfigError {
             Self::NotUtf8 => "payload is not valid UTF-8",
             Self::SsidTooLong => "SSID longer than 32 bytes",
             Self::ControlCharacter => "value contains a control character",
-            Self::PassphraseLength => "passphrase must be 8-63 characters (or 64 hex digits)",
+            Self::PassphraseLength => {
+                "passphrase must be 8-63 characters (or 64 hex digits in WPA2 mode)"
+            }
             Self::PassphraseCharacters => "passphrase contains unsupported characters",
+            Self::Wpa3Passphrase => "a 64-digit hexadecimal key is valid only in WPA2 mode",
+            Self::ModeInvalid => "security mode must be wpa3 or wpa2",
             Self::UrlTooLong => "URL too long",
             Self::UrlInvalidCharacter => "URL must be printable ASCII without spaces",
             Self::UrlScheme => "URL scheme not permitted (https is required)",
             Self::UrlCredentials => "URL must not embed credentials",
             Self::UrlAuthority => "URL host or port is malformed",
+            Self::Incomplete => "SSID, passphrase and telemetry URL must all be set before commit",
+            Self::Locked => "configuration is locked; a factory reset is required to change it",
+            Self::Faulted => "stored configuration is invalid; a factory reset is required",
         };
         f.write_str(message)
     }
@@ -69,11 +129,19 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Result of applying a write to the in-memory configuration.
+/// Result of staging a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
     Changed,
     Unchanged,
+}
+
+/// Why a commit did not complete: the staged values were rejected, or persisting failed
+/// (in which case the device stays unprovisioned and the client may retry).
+#[derive(Debug, PartialEq, Eq)]
+pub enum CommitError<E> {
+    Rejected(ConfigError),
+    Persist(E),
 }
 
 // --- Normalisation -----------------------------------------------------------
@@ -96,6 +164,12 @@ pub fn normalize_telemetry_url(raw: &str) -> String {
     raw.trim().to_string()
 }
 
+/// True only for the exact commit payload.
+#[must_use]
+pub fn is_commit_command(raw: &[u8]) -> bool {
+    raw == COMMIT_COMMAND.as_bytes()
+}
+
 // --- Validation --------------------------------------------------------------
 
 /// REQ-PROV-001: at most 32 bytes, no control characters. Empty means "unset".
@@ -112,8 +186,9 @@ pub fn validate_ssid(ssid: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// REQ-PROV-002: 8-63 printable ASCII characters, or exactly 64 hex digits.
-/// An empty passphrase (open network) is accepted only with `insecure-lab`.
+/// REQ-PROV-002: 8-63 printable ASCII characters, or exactly 64 hex digits (WPA2 raw
+/// key). An empty passphrase (open network) is accepted only with `insecure-lab`.
+/// The mode-dependent rule is applied by [`validate_passphrase_for_mode`].
 ///
 /// # Errors
 /// Returns [`ConfigError::PassphraseLength`] or [`ConfigError::PassphraseCharacters`].
@@ -143,9 +218,22 @@ pub fn validate_passphrase(passphrase: &str) -> Result<(), ConfigError> {
     }
 }
 
-/// REQ-PROV-003: empty (telemetry disabled) or an `https://` URL of at most
-/// 255 printable-ASCII bytes with a well-formed host/port and no embedded
-/// credentials. Plain-HTTP URLs are accepted only with `insecure-lab`.
+/// REQ-PROV-007: WPA3 (SAE) takes a password, never a raw 64-digit key, so that form is
+/// accepted only in WPA2 mode.
+///
+/// # Errors
+/// Any error of [`validate_passphrase`], or [`ConfigError::Wpa3Passphrase`].
+pub fn validate_passphrase_for_mode(mode: WifiMode, passphrase: &str) -> Result<(), ConfigError> {
+    validate_passphrase(passphrase)?;
+    if mode == WifiMode::Wpa3 && passphrase.len() == PSK_HEX_BYTES {
+        return Err(ConfigError::Wpa3Passphrase);
+    }
+    Ok(())
+}
+
+/// REQ-PROV-003: empty (unset) or an `https://` URL of at most 255 printable-ASCII
+/// bytes with a well-formed host/port and no embedded credentials. Plain HTTP is
+/// accepted only with `insecure-lab`.
 ///
 /// # Errors
 /// Returns the first [`ConfigError`] variant that applies.
@@ -203,134 +291,278 @@ fn is_valid_port(port: &str) -> bool {
         && port.parse::<u16>().is_ok_and(|n| n != 0)
 }
 
-fn normalize(field: ConfigField, raw: &str) -> String {
-    match field {
-        ConfigField::Ssid => normalize_ssid(raw),
-        ConfigField::Password => normalize_password(raw),
-        ConfigField::TelemetryUrl => normalize_telemetry_url(raw),
-    }
-}
+// --- Committed configuration ---------------------------------------------------
 
-fn validate(field: ConfigField, value: &str) -> Result<(), ConfigError> {
-    match field {
-        ConfigField::Ssid => validate_ssid(value),
-        ConfigField::Password => validate_passphrase(value),
-        ConfigField::TelemetryUrl => validate_telemetry_url(value),
-    }
-}
-
-// --- Runtime configuration ---------------------------------------------------
-
-/// In-memory copy of the provisioned settings plus change tracking.
-///
-/// `Debug` is implemented by hand so the passphrase can never reach a log, and
-/// the telemetry URL is reduced to scheme and host (REQ-SEC-001).
+/// The complete, validated configuration. Its `Debug` output never contains the
+/// passphrase and reduces the URL to scheme and host (REQ-SEC-001).
 #[derive(Clone, PartialEq, Eq)]
-pub struct RuntimeConfig {
+pub struct DeviceConfig {
     pub ssid: String,
     pub password: String,
+    pub mode: WifiMode,
     pub telemetry_url: String,
-    /// Incremented on every accepted change; used to detect work to apply.
-    pub revision: u64,
-    /// True when the in-memory value has not yet been written to NVS.
-    pub dirty: bool,
 }
 
-impl Default for RuntimeConfig {
+impl fmt::Debug for DeviceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceConfig")
+            .field("ssid", &self.ssid)
+            .field("password", &"<redacted>")
+            .field("mode", &self.mode)
+            .field("telemetry_url", &redact_url(&self.telemetry_url))
+            .finish()
+    }
+}
+
+/// Validate a complete configuration (used by commit and by loading from NVS).
+fn build_config(
+    ssid: &str,
+    password: &str,
+    mode: WifiMode,
+    url: &str,
+) -> Result<DeviceConfig, ConfigError> {
+    if ssid.is_empty() || url.is_empty() {
+        return Err(ConfigError::Incomplete);
+    }
+    validate_ssid(ssid)?;
+    validate_passphrase_for_mode(mode, password)?;
+    validate_telemetry_url(url)?;
+    Ok(DeviceConfig {
+        ssid: ssid.to_string(),
+        password: password.to_string(),
+        mode,
+        telemetry_url: url.to_string(),
+    })
+}
+
+// --- Lifecycle -----------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProvisioningState {
+    /// No committed configuration: writes are staged, nothing is persisted.
+    Unprovisioned,
+    /// A valid configuration is committed: every write is rejected.
+    Locked,
+    /// A commit marker exists but the stored values are invalid: every write is rejected.
+    Faulted,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Staged {
+    ssid: Option<String>,
+    password: Option<String>,
+    mode: Option<WifiMode>,
+    telemetry_url: Option<String>,
+}
+
+/// Write-once provisioning state machine.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Provisioning {
+    state: ProvisioningState,
+    staged: Staged,
+    committed: Option<DeviceConfig>,
+}
+
+impl Default for Provisioning {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl fmt::Debug for RuntimeConfig {
+impl fmt::Debug for Provisioning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RuntimeConfig")
-            .field("ssid", &self.ssid)
-            .field("password", &"<redacted>")
-            .field("telemetry_url", &redact_url(&self.telemetry_url))
-            .field("revision", &self.revision)
-            .field("dirty", &self.dirty)
+        f.debug_struct("Provisioning")
+            .field("state", &self.state)
+            .field("staged_ssid", &self.staged.ssid.is_some())
+            .field("staged_password", &self.staged.password.is_some())
+            .field("staged_mode", &self.staged.mode)
+            .field("staged_telemetry_url", &self.staged.telemetry_url.is_some())
+            .field("committed", &self.committed)
             .finish()
     }
 }
 
-impl RuntimeConfig {
-    /// Unprovisioned state: nothing configured, revision 1, nothing to persist.
+fn non_empty(value: String) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn set_slot(slot: &mut Option<String>, value: Option<String>) -> UpdateOutcome {
+    if *slot == value {
+        UpdateOutcome::Unchanged
+    } else {
+        *slot = value;
+        UpdateOutcome::Changed
+    }
+}
+
+impl Provisioning {
+    /// First-use state: nothing committed, nothing staged.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            ssid: String::new(),
-            password: String::new(),
-            telemetry_url: String::new(),
-            revision: 1,
-            dirty: false,
+            state: ProvisioningState::Unprovisioned,
+            staged: Staged::default(),
+            committed: None,
         }
     }
 
-    /// REQ-PROV-006: build the initial state from values read back from NVS.
+    /// REQ-PROV-006: build the state from what was read back from NVS.
     ///
-    /// Values that fail validation (corrupt flash, older firmware, tampering)
-    /// are ignored and reported in the returned list instead of aborting
-    /// start-up. An empty stored value simply means "not set".
+    /// - no commit marker: `Unprovisioned`; stray values (an interrupted commit, or data from
+    ///   firmware older than 0.4.0) are ignored and later overwritten;
+    /// - marker and valid values: `Locked`;
+    /// - marker but missing or invalid values: `Faulted` (nothing may be written).
     #[must_use]
     pub fn from_stored(
-        ssid: Option<String>,
-        password: Option<String>,
-        telemetry_url: Option<String>,
-    ) -> (Self, Vec<ConfigField>) {
-        let mut config = Self::new();
-        let mut rejected = Vec::new();
-        let stored = [
-            (ConfigField::Ssid, ssid),
-            (ConfigField::Password, password),
-            (ConfigField::TelemetryUrl, telemetry_url),
-        ];
-        for (field, raw) in stored {
-            let Some(raw) = raw else { continue };
-            let value = normalize(field, &raw);
-            if !value.is_empty() && validate(field, &value).is_err() {
-                rejected.push(field);
-                continue;
-            }
-            *config.slot_mut(field) = value;
+        done: bool,
+        ssid: Option<&str>,
+        password: Option<&str>,
+        mode: Option<&str>,
+        telemetry_url: Option<&str>,
+    ) -> Self {
+        if !done {
+            return Self::new();
         }
-        (config, rejected)
+        match Self::build_stored(ssid, password, mode, telemetry_url) {
+            Some(config) => Self {
+                state: ProvisioningState::Locked,
+                staged: Staged::default(),
+                committed: Some(config),
+            },
+            None => Self {
+                state: ProvisioningState::Faulted,
+                staged: Staged::default(),
+                committed: None,
+            },
+        }
     }
 
-    /// REQ-PROV-004/005: apply one untrusted BLE write.
+    fn build_stored(
+        ssid: Option<&str>,
+        password: Option<&str>,
+        mode: Option<&str>,
+        telemetry_url: Option<&str>,
+    ) -> Option<DeviceConfig> {
+        let ssid = normalize_ssid(ssid?);
+        let password = normalize_password(password?);
+        let mode = WifiMode::parse(mode?)?;
+        let url = normalize_telemetry_url(telemetry_url?);
+        build_config(&ssid, &password, mode, &url).ok()
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> ProvisioningState {
+        self.state
+    }
+
+    /// The committed configuration, once `Locked`.
+    #[must_use]
+    pub const fn config(&self) -> Option<&DeviceConfig> {
+        self.committed.as_ref()
+    }
+
+    /// Required fields that have not been staged yet (the mode is optional: WPA3 by default).
+    #[must_use]
+    pub fn missing_fields(&self) -> Vec<ConfigField> {
+        let mut missing = Vec::new();
+        if self.staged.ssid.is_none() {
+            missing.push(ConfigField::Ssid);
+        }
+        if self.staged.password.is_none() {
+            missing.push(ConfigField::Password);
+        }
+        if self.staged.telemetry_url.is_none() {
+            missing.push(ConfigField::TelemetryUrl);
+        }
+        missing
+    }
+
+    const fn ensure_writable(&self) -> Result<(), ConfigError> {
+        match self.state {
+            ProvisioningState::Unprovisioned => Ok(()),
+            ProvisioningState::Locked => Err(ConfigError::Locked),
+            ProvisioningState::Faulted => Err(ConfigError::Faulted),
+        }
+    }
+
+    /// REQ-PROV-004/005/009: stage one untrusted BLE write.
     ///
-    /// On any error the configuration is left untouched. A write that does not
-    /// change the stored value does not bump the revision, so repeated
-    /// identical writes cannot force a Wi-Fi restart.
+    /// On any error the state is left untouched. Staged values live in RAM only and may be
+    /// corrected until `commit`. An empty SSID or URL clears the staged value.
     ///
     /// # Errors
-    /// Returns the [`ConfigError`] describing why the write was rejected.
-    pub fn apply_update(
-        &mut self,
-        field: ConfigField,
-        raw: &[u8],
-    ) -> Result<UpdateOutcome, ConfigError> {
+    /// [`ConfigError::Locked`] / [`ConfigError::Faulted`] unless unprovisioned, otherwise the
+    /// validation error for the value.
+    pub fn stage(&mut self, field: ConfigField, raw: &[u8]) -> Result<UpdateOutcome, ConfigError> {
+        self.ensure_writable()?;
         if raw.len() > MAX_WRITE_BYTES {
             return Err(ConfigError::PayloadTooLarge);
         }
         let text = core::str::from_utf8(raw).map_err(|_| ConfigError::NotUtf8)?;
-        let value = normalize(field, text);
-        validate(field, &value)?;
-        let slot = self.slot_mut(field);
-        if *slot == value {
-            return Ok(UpdateOutcome::Unchanged);
-        }
-        *slot = value;
-        self.revision = self.revision.wrapping_add(1);
-        self.dirty = true;
-        Ok(UpdateOutcome::Changed)
+        let outcome = match field {
+            ConfigField::Ssid => {
+                let value = normalize_ssid(text);
+                validate_ssid(&value)?;
+                set_slot(&mut self.staged.ssid, non_empty(value))
+            }
+            ConfigField::Password => {
+                let value = normalize_password(text);
+                validate_passphrase(&value)?;
+                set_slot(&mut self.staged.password, Some(value))
+            }
+            ConfigField::Mode => {
+                let mode = WifiMode::parse(text).ok_or(ConfigError::ModeInvalid)?;
+                if self.staged.mode == Some(mode) {
+                    UpdateOutcome::Unchanged
+                } else {
+                    self.staged.mode = Some(mode);
+                    UpdateOutcome::Changed
+                }
+            }
+            ConfigField::TelemetryUrl => {
+                let value = normalize_telemetry_url(text);
+                validate_telemetry_url(&value)?;
+                set_slot(&mut self.staged.telemetry_url, non_empty(value))
+            }
+        };
+        Ok(outcome)
     }
 
-    fn slot_mut(&mut self, field: ConfigField) -> &mut String {
-        match field {
-            ConfigField::Ssid => &mut self.ssid,
-            ConfigField::Password => &mut self.password,
-            ConfigField::TelemetryUrl => &mut self.telemetry_url,
-        }
+    /// Validate the staged values as a whole without changing any state.
+    ///
+    /// # Errors
+    /// [`ConfigError::Incomplete`] when a required value is missing, the cross-field
+    /// validation error otherwise, or `Locked` / `Faulted`.
+    pub fn prepare_commit(&self) -> Result<DeviceConfig, ConfigError> {
+        self.ensure_writable()?;
+        let ssid = self.staged.ssid.as_deref().ok_or(ConfigError::Incomplete)?;
+        let password = self.staged.password.as_deref().ok_or(ConfigError::Incomplete)?;
+        let url = self.staged.telemetry_url.as_deref().ok_or(ConfigError::Incomplete)?;
+        let mode = self.staged.mode.unwrap_or_default();
+        build_config(ssid, password, mode, url)
+    }
+
+    /// REQ-PROV-008: validate, persist, then lock - in that order.
+    ///
+    /// `persist` must store the complete configuration durably (commit marker last). If it
+    /// fails, the device stays unprovisioned and the client may retry.
+    ///
+    /// # Errors
+    /// [`CommitError::Rejected`] when validation fails or the device is not unprovisioned;
+    /// [`CommitError::Persist`] when `persist` fails.
+    pub fn commit<E, F>(&mut self, persist: F) -> Result<(), CommitError<E>>
+    where
+        F: FnOnce(&DeviceConfig) -> Result<(), E>,
+    {
+        let config = self.prepare_commit().map_err(CommitError::Rejected)?;
+        persist(&config).map_err(CommitError::Persist)?;
+        self.committed = Some(config);
+        self.state = ProvisioningState::Locked;
+        self.staged = Staged::default();
+        Ok(())
     }
 }
