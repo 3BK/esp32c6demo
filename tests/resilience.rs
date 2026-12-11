@@ -21,7 +21,11 @@ fn req_sec_010_a_new_guard_allows_advertising() {
 fn req_sec_010_failures_below_the_limit_do_not_lock_out() {
     let mut guard = PairingGuard::new();
     for attempt in 1..MAX_PAIRING_FAILURES {
-        assert_eq!(guard.record_failure(1_000), GuardEvent::None, "attempt {attempt}");
+        assert_eq!(
+            guard.record_failure(1_000),
+            GuardEvent::None,
+            "attempt {attempt}"
+        );
         assert!(guard.advertising_allowed(1_000));
     }
     assert_eq!(guard.consecutive_failures(), MAX_PAIRING_FAILURES - 1);
@@ -36,7 +40,9 @@ fn req_sec_010_the_limit_starts_a_lockout_of_the_base_duration() {
     }
     assert_eq!(
         event,
-        GuardEvent::LockoutStarted { duration_ms: PAIRING_LOCKOUT_BASE_MS }
+        GuardEvent::LockoutStarted {
+            duration_ms: PAIRING_LOCKOUT_BASE_MS
+        }
     );
     assert!(!guard.advertising_allowed(10_000));
     assert_eq!(guard.remaining_ms(10_000), PAIRING_LOCKOUT_BASE_MS);
@@ -98,7 +104,9 @@ fn req_sec_010_a_secure_pairing_resets_everything() {
     }
     assert_eq!(
         event,
-        GuardEvent::LockoutStarted { duration_ms: PAIRING_LOCKOUT_BASE_MS }
+        GuardEvent::LockoutStarted {
+            duration_ms: PAIRING_LOCKOUT_BASE_MS
+        }
     );
 }
 
@@ -136,7 +144,9 @@ fn req_rel_001_each_failure_doubles_the_delay_up_to_the_maximum() {
     }
     assert_eq!(
         delays,
-        vec![5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]
+        vec![
+            5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000
+        ]
     );
 }
 
