@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use esp32c6_freertos_demo::config::Provisioning;
-use esp32c6_freertos_demo::gatt::{handle_write, Characteristic, LinkSecurity, WriteOutcome};
+use esp32c6_freertos_demo::gatt::{Characteristic, LinkSecurity, WriteOutcome, handle_write};
 use esp32c6_freertos_demo::guard::{GuardEvent, PairingGuard};
 
-use crate::storage::{persist_config, NvsPartition};
+use crate::storage::{NvsPartition, persist_config};
 
 pub type SharedProvisioning = Arc<Mutex<Provisioning>>;
 pub type SharedGuard = Arc<Mutex<PairingGuard>>;
