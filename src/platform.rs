@@ -13,11 +13,7 @@ use esp_idf_svc::sys;
 pub type EspCode = i32;
 
 fn check(code: i32) -> Result<(), EspCode> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(code)
-    }
+    if code == 0 { Ok(()) } else { Err(code) }
 }
 
 /// Hardware random number.
@@ -61,7 +57,10 @@ pub fn gpio_output(pin: u8) -> Result<(), EspCode> {
     // SAFETY: plain integer arguments; ESP-IDF validates the pin number and returns an error code.
     unsafe {
         check(sys::gpio_reset_pin(pin))?;
-        check(sys::gpio_set_direction(pin, sys::gpio_mode_t_GPIO_MODE_OUTPUT))
+        check(sys::gpio_set_direction(
+            pin,
+            sys::gpio_mode_t_GPIO_MODE_OUTPUT,
+        ))
     }
 }
 
@@ -71,8 +70,14 @@ pub fn gpio_input_pullup(pin: u8) -> Result<(), EspCode> {
     // SAFETY: plain integer arguments; ESP-IDF validates the pin number and returns an error code.
     unsafe {
         check(sys::gpio_reset_pin(pin))?;
-        check(sys::gpio_set_direction(pin, sys::gpio_mode_t_GPIO_MODE_INPUT))?;
-        check(sys::gpio_set_pull_mode(pin, sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY))
+        check(sys::gpio_set_direction(
+            pin,
+            sys::gpio_mode_t_GPIO_MODE_INPUT,
+        ))?;
+        check(sys::gpio_set_pull_mode(
+            pin,
+            sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY,
+        ))
     }
 }
 
