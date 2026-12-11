@@ -498,11 +498,7 @@ impl fmt::Debug for Provisioning {
 }
 
 fn non_empty(value: String) -> Option<String> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 fn set_slot(slot: &mut Option<String>, value: Option<String>) -> UpdateOutcome {
@@ -691,8 +687,16 @@ impl Provisioning {
     pub fn prepare_commit(&self) -> Result<DeviceConfig, ConfigError> {
         self.ensure_writable()?;
         let ssid = self.staged.ssid.as_deref().ok_or(ConfigError::Incomplete)?;
-        let password = self.staged.password.as_deref().ok_or(ConfigError::Incomplete)?;
-        let url = self.staged.telemetry_url.as_deref().ok_or(ConfigError::Incomplete)?;
+        let password = self
+            .staged
+            .password
+            .as_deref()
+            .ok_or(ConfigError::Incomplete)?;
+        let url = self
+            .staged
+            .telemetry_url
+            .as_deref()
+            .ok_or(ConfigError::Incomplete)?;
         let mode = self.staged.mode.unwrap_or_default();
         build_config(ssid, password, mode, url)
     }
