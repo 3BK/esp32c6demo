@@ -3,16 +3,16 @@
 
 mod common;
 
-use common::{locked, passphrase, stage_all, HTTPS_URL, SECURE, SSID};
+use common::{HTTPS_URL, SECURE, SSID, locked, passphrase, stage_all};
 use esp32c6_freertos_demo::config::{ConfigError, Provisioning, ProvisioningState};
 use esp32c6_freertos_demo::contract::{
-    ATT_APP_BAD_COMMAND, ATT_APP_INCOMPLETE, ATT_APP_PERSIST_FAILED, ATT_INSUFFICIENT_AUTHENTICATION,
-    ATT_INSUFFICIENT_ENCRYPTION, ATT_INVALID_VALUE_LENGTH, ATT_WRITE_NOT_PERMITTED,
-    MAX_WRITE_BYTES,
+    ATT_APP_BAD_COMMAND, ATT_APP_INCOMPLETE, ATT_APP_PERSIST_FAILED,
+    ATT_INSUFFICIENT_AUTHENTICATION, ATT_INSUFFICIENT_ENCRYPTION, ATT_INVALID_VALUE_LENGTH,
+    ATT_WRITE_NOT_PERMITTED, MAX_WRITE_BYTES,
 };
 use esp32c6_freertos_demo::gatt::{
-    handle_write, parse_uuid128_le, AttError, Characteristic, LinkSecurity, RejectReason,
-    Rejection, WriteOutcome,
+    AttError, Characteristic, LinkSecurity, RejectReason, Rejection, WriteOutcome, handle_write,
+    parse_uuid128_le,
 };
 
 fn write(
@@ -20,7 +20,9 @@ fn write(
     characteristic: Characteristic,
     data: &[u8],
 ) -> WriteOutcome {
-    handle_write(provisioning, SECURE, characteristic, data, |_| Ok::<(), ()>(()))
+    handle_write(provisioning, SECURE, characteristic, data, |_| {
+        Ok::<(), ()>(())
+    })
 }
 
 fn rejected(att: u8, reason: RejectReason) -> WriteOutcome {
@@ -37,8 +39,16 @@ fn req_gatt_001_only_the_status_characteristic_is_readable() {
     assert_eq!(Characteristic::ALL.len(), 6);
     for characteristic in Characteristic::ALL {
         let is_status = characteristic == Characteristic::Status;
-        assert_eq!(characteristic.is_readable(), is_status, "{characteristic:?}");
-        assert_eq!(characteristic.is_writable(), !is_status, "{characteristic:?}");
+        assert_eq!(
+            characteristic.is_readable(),
+            is_status,
+            "{characteristic:?}"
+        );
+        assert_eq!(
+            characteristic.is_writable(),
+            !is_status,
+            "{characteristic:?}"
+        );
         assert_eq!(characteristic.can_notify(), is_status, "{characteristic:?}");
     }
 }
@@ -72,15 +82,27 @@ fn req_sec_011_an_insecure_link_is_refused_before_anything_else() {
     let weak_links = [
         (LinkSecurity::NONE, ATT_INSUFFICIENT_ENCRYPTION),
         (
-            LinkSecurity { encrypted: false, authenticated: true, key_size: 16 },
+            LinkSecurity {
+                encrypted: false,
+                authenticated: true,
+                key_size: 16,
+            },
             ATT_INSUFFICIENT_ENCRYPTION,
         ),
         (
-            LinkSecurity { encrypted: true, authenticated: false, key_size: 16 },
+            LinkSecurity {
+                encrypted: true,
+                authenticated: false,
+                key_size: 16,
+            },
             ATT_INSUFFICIENT_AUTHENTICATION,
         ),
         (
-            LinkSecurity { encrypted: true, authenticated: true, key_size: 15 },
+            LinkSecurity {
+                encrypted: true,
+                authenticated: true,
+                key_size: 15,
+            },
             ATT_INSUFFICIENT_AUTHENTICATION,
         ),
     ];
@@ -94,7 +116,11 @@ fn req_sec_011_an_insecure_link_is_refused_before_anything_else() {
             SSID.as_bytes(),
             |_| Ok::<(), ()>(()),
         );
-        assert_eq!(outcome, rejected(expected, RejectReason::InsecureLink), "{link:?}");
+        assert_eq!(
+            outcome,
+            rejected(expected, RejectReason::InsecureLink),
+            "{link:?}"
+        );
         assert_eq!(provisioning, before, "{link:?}");
     }
 }
@@ -103,8 +129,22 @@ fn req_sec_011_an_insecure_link_is_refused_before_anything_else() {
 fn req_sec_011_only_an_authenticated_encrypted_128_bit_link_is_secure() {
     assert!(SECURE.is_secure());
     assert!(!LinkSecurity::NONE.is_secure());
-    assert!(!LinkSecurity { encrypted: true, authenticated: true, key_size: 0 }.is_secure());
-    assert!(LinkSecurity { encrypted: true, authenticated: true, key_size: 32 }.is_secure());
+    assert!(
+        !LinkSecurity {
+            encrypted: true,
+            authenticated: true,
+            key_size: 0
+        }
+        .is_secure()
+    );
+    assert!(
+        LinkSecurity {
+            encrypted: true,
+            authenticated: true,
+            key_size: 32
+        }
+        .is_secure()
+    );
 }
 
 #[test]
@@ -152,11 +192,36 @@ fn req_gatt_002_validation_errors_become_distinct_att_codes() {
     let mut add = |characteristic, data: &[u8], error, code| {
         cases.push((characteristic, data.to_vec(), error, code));
     };
-    add(Characteristic::Ssid, long_ssid.as_bytes(), ConfigError::SsidTooLong, 129);
-    add(Characteristic::Ssid, &[0xff, 0xfe], ConfigError::NotUtf8, 128);
-    add(Characteristic::Ssid, &oversized, ConfigError::PayloadTooLarge, ATT_INVALID_VALUE_LENGTH);
-    add(Characteristic::Passphrase, b"short", ConfigError::PassphraseLength, 131);
-    add(Characteristic::Passphrase, sixty_four_q.as_bytes(), ConfigError::PassphraseCharacters, 132);
+    add(
+        Characteristic::Ssid,
+        long_ssid.as_bytes(),
+        ConfigError::SsidTooLong,
+        129,
+    );
+    add(
+        Characteristic::Ssid,
+        &[0xff, 0xfe],
+        ConfigError::NotUtf8,
+        128,
+    );
+    add(
+        Characteristic::Ssid,
+        &oversized,
+        ConfigError::PayloadTooLarge,
+        ATT_INVALID_VALUE_LENGTH,
+    );
+    add(
+        Characteristic::Passphrase,
+        b"short",
+        ConfigError::PassphraseLength,
+        131,
+    );
+    add(
+        Characteristic::Passphrase,
+        sixty_four_q.as_bytes(),
+        ConfigError::PassphraseCharacters,
+        132,
+    );
     add(Characteristic::Mode, b"wpa1", ConfigError::ModeInvalid, 134);
     add(
         Characteristic::TelemetryUrl,
@@ -225,7 +290,11 @@ fn req_gatt_002_att_codes_for_config_errors_are_distinct_and_in_range() {
     let count = application_codes.len();
     application_codes.sort_unstable();
     application_codes.dedup();
-    assert_eq!(application_codes.len(), count, "application ATT codes must be distinct");
+    assert_eq!(
+        application_codes.len(),
+        count,
+        "application ATT codes must be distinct"
+    );
 }
 
 // --- Commit through the profile (REQ-GATT-002) ---------------------------------------------------------
@@ -264,7 +333,10 @@ fn req_gatt_002_commit_failures_map_to_att_codes_and_keep_the_device_open() {
     let mut incomplete = Provisioning::new();
     assert_eq!(
         write(&mut incomplete, Characteristic::Commit, b"commit"),
-        rejected(ATT_APP_INCOMPLETE, RejectReason::Config(ConfigError::Incomplete))
+        rejected(
+            ATT_APP_INCOMPLETE,
+            RejectReason::Config(ConfigError::Incomplete)
+        )
     );
 
     let mut ready = Provisioning::new();
@@ -273,13 +345,23 @@ fn req_gatt_002_commit_failures_map_to_att_codes_and_keep_the_device_open() {
         write(&mut ready, Characteristic::Commit, b"Commit"),
         rejected(ATT_APP_BAD_COMMAND, RejectReason::BadCommand)
     );
-    let failed = handle_write(&mut ready, SECURE, Characteristic::Commit, b"commit", |_| {
-        Err::<(), &str>("flash write failed")
-    });
-    assert_eq!(failed, rejected(ATT_APP_PERSIST_FAILED, RejectReason::PersistFailed));
+    let failed = handle_write(
+        &mut ready,
+        SECURE,
+        Characteristic::Commit,
+        b"commit",
+        |_| Err::<(), &str>("flash write failed"),
+    );
+    assert_eq!(
+        failed,
+        rejected(ATT_APP_PERSIST_FAILED, RejectReason::PersistFailed)
+    );
     assert_eq!(ready.state(), ProvisioningState::Unprovisioned);
     // The staged values survive, so the client can commit again.
-    assert_eq!(write(&mut ready, Characteristic::Commit, b"commit"), WriteOutcome::Committed);
+    assert_eq!(
+        write(&mut ready, Characteristic::Commit, b"commit"),
+        WriteOutcome::Committed
+    );
 }
 
 #[test]
@@ -313,8 +395,14 @@ fn req_gatt_003_uuid_is_returned_in_little_endian_byte_order() {
         0x4b, 0x91, 0x31, 0xc3, 0xc9, 0xc5, 0xcc, 0x8f, 0x9e, 0x45, 0xb5, 0x1f, 0x01, 0xc2, 0xaf,
         0x4f,
     ];
-    assert_eq!(parse_uuid128_le("4fafc201-1fb5-459e-8fcc-c5c9c331914b"), Some(expected));
-    assert_eq!(parse_uuid128_le("4FAFC201-1FB5-459E-8FCC-C5C9C331914B"), Some(expected));
+    assert_eq!(
+        parse_uuid128_le("4fafc201-1fb5-459e-8fcc-c5c9c331914b"),
+        Some(expected)
+    );
+    assert_eq!(
+        parse_uuid128_le("4FAFC201-1FB5-459E-8FCC-C5C9C331914B"),
+        Some(expected)
+    );
 }
 
 #[test]
