@@ -3,10 +3,10 @@
 
 mod common;
 
-use common::{hex_psk, locked, passphrase, stage_all, HTTPS_URL, SSID};
+use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all};
 use esp32c6_freertos_demo::config::{
-    is_commit_command, stored_matches, CommitError, CommitReadiness, ConfigError, ConfigField,
-    Provisioning, ProvisioningState, UpdateOutcome, WifiMode,
+    CommitError, CommitReadiness, ConfigError, ConfigField, Provisioning, ProvisioningState,
+    UpdateOutcome, WifiMode, is_commit_command, stored_matches,
 };
 use esp32c6_freertos_demo::contract::MAX_WRITE_BYTES;
 
@@ -92,7 +92,10 @@ fn req_prov_005_staged_values_can_be_corrected_before_commit() {
         Ok(UpdateOutcome::Changed)
     );
     assert!(provisioning.commit(|_| Ok::<(), ()>(())).is_ok());
-    assert_eq!(provisioning.config().map(|c| c.ssid.as_str()), Some("corrected-ap"));
+    assert_eq!(
+        provisioning.config().map(|c| c.ssid.as_str()),
+        Some("corrected-ap")
+    );
 }
 
 #[test]
@@ -100,7 +103,10 @@ fn req_prov_005_empty_ssid_and_url_clear_the_staged_value() {
     let mut provisioning = Provisioning::new();
     stage_all(&mut provisioning);
     assert!(provisioning.missing_fields().is_empty());
-    assert_eq!(provisioning.stage(ConfigField::Ssid, b""), Ok(UpdateOutcome::Changed));
+    assert_eq!(
+        provisioning.stage(ConfigField::Ssid, b""),
+        Ok(UpdateOutcome::Changed)
+    );
     assert_eq!(
         provisioning.stage(ConfigField::TelemetryUrl, b""),
         Ok(UpdateOutcome::Changed)
@@ -157,11 +163,20 @@ fn req_prov_006_marker_with_missing_or_invalid_values_is_faulted() {
         (Some(SSID), good, Some("wpa3"), None),
         (Some(SSID), Some("short"), Some("wpa3"), Some(HTTPS_URL)),
         (Some(SSID), good, Some("wpa1"), Some(HTTPS_URL)),
-        (Some(SSID), good, Some("wpa3"), Some("ftp://telemetry.example.test/")),
+        (
+            Some(SSID),
+            good,
+            Some("wpa3"),
+            Some("ftp://telemetry.example.test/"),
+        ),
     ];
     for (ssid, password, mode, url) in cases {
         let provisioning = Provisioning::from_stored(true, ssid, password, mode, url);
-        assert_eq!(provisioning.state(), ProvisioningState::Faulted, "{ssid:?} {mode:?} {url:?}");
+        assert_eq!(
+            provisioning.state(),
+            ProvisioningState::Faulted,
+            "{ssid:?} {mode:?} {url:?}"
+        );
         assert!(provisioning.config().is_none());
     }
 }
@@ -266,14 +281,24 @@ fn req_prov_008_invalid_commit_never_calls_persist() {
         calls += 1;
         Ok::<(), ()>(())
     });
-    assert_eq!(result, Err(CommitError::Rejected(ConfigError::Wpa3Passphrase)));
+    assert_eq!(
+        result,
+        Err(CommitError::Rejected(ConfigError::Wpa3Passphrase))
+    );
     assert_eq!(calls, 0);
 }
 
 #[test]
 fn req_prov_008_commit_command_is_exact() {
     assert!(is_commit_command(b"commit"));
-    let bad_inputs: [&[u8]; 6] = [b"", b"Commit", b"commit\n", b" commit", b"commit ", b"commits"];
+    let bad_inputs: [&[u8]; 6] = [
+        b"",
+        b"Commit",
+        b"commit\n",
+        b" commit",
+        b"commit ",
+        b"commits",
+    ];
     for bad in bad_inputs {
         assert!(!is_commit_command(bad), "{bad:?}");
     }
@@ -298,9 +323,16 @@ fn req_prov_009_locked_device_rejects_all_writes_and_keeps_its_configuration() {
             ConfigField::Mode => b"wpa2",
             ConfigField::TelemetryUrl => b"https://other.example.test/ingest",
         };
-        assert_eq!(provisioning.stage(field, value), Err(ConfigError::Locked), "{field:?}");
+        assert_eq!(
+            provisioning.stage(field, value),
+            Err(ConfigError::Locked),
+            "{field:?}"
+        );
     }
-    assert_eq!(provisioning.stage(ConfigField::Ssid, SSID.as_bytes()), Err(ConfigError::Locked));
+    assert_eq!(
+        provisioning.stage(ConfigField::Ssid, SSID.as_bytes()),
+        Err(ConfigError::Locked)
+    );
     assert_eq!(provisioning, before);
 }
 
@@ -371,7 +403,10 @@ fn req_sec_001_debug_output_redacts_secrets() {
     assert!(!committed.contains(&secret), "{committed}");
     assert!(!committed.contains("abc123"), "{committed}");
     assert!(committed.contains("<redacted>"), "{committed}");
-    assert!(committed.contains("https://telemetry.example.test/..."), "{committed}");
+    assert!(
+        committed.contains("https://telemetry.example.test/..."),
+        "{committed}"
+    );
 }
 
 // --- Staged values do not survive a connection change (REQ-PROV-010) ----------------------------
@@ -383,7 +418,11 @@ fn req_prov_010_clear_staged_discards_everything_before_commit() {
     assert!(provisioning.clear_staged());
     assert_eq!(
         provisioning.missing_fields(),
-        vec![ConfigField::Ssid, ConfigField::Password, ConfigField::TelemetryUrl]
+        vec![
+            ConfigField::Ssid,
+            ConfigField::Password,
+            ConfigField::TelemetryUrl
+        ]
     );
     // Nothing left to clear the second time.
     assert!(!provisioning.clear_staged());
@@ -505,11 +544,41 @@ fn req_prov_012_missing_or_invalid_stored_values_never_match() {
         panic!("a committed device must have a configuration");
     };
     let password = passphrase(12);
-    assert!(!stored_matches(config, None, Some(password.as_str()), Some("wpa3"), Some(HTTPS_URL)));
-    assert!(!stored_matches(config, Some(SSID), None, Some("wpa3"), Some(HTTPS_URL)));
-    assert!(!stored_matches(config, Some(SSID), Some(password.as_str()), None, Some(HTTPS_URL)));
-    assert!(!stored_matches(config, Some(SSID), Some(password.as_str()), Some("wpa3"), None));
-    assert!(!stored_matches(config, Some(SSID), Some("short"), Some("wpa3"), Some(HTTPS_URL)));
+    assert!(!stored_matches(
+        config,
+        None,
+        Some(password.as_str()),
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        None,
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        Some(password.as_str()),
+        None,
+        Some(HTTPS_URL)
+    ));
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        Some(password.as_str()),
+        Some("wpa3"),
+        None
+    ));
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        Some("short"),
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
 }
 
 // --- Factory reset of the in-memory state (REQ-SEC-013) ---------------------------------------------
