@@ -3,7 +3,7 @@ use core::convert::TryInto;
 use embedded_svc::http::client::Client;
 use embedded_svc::io::Write;
 use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration};
-use esp32_nimble::utilities::Mutex as NimbleMutex;
+use esp32_nimble::utilities::mutex::Mutex as NimbleMutex;
 use esp32_nimble::{uuid128, BLEAdvertisementData, BLECharacteristic, BLEDevice, NimbleProperties};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
