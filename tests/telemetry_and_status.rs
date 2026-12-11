@@ -5,14 +5,17 @@
 mod common;
 
 use common::{passphrase, HTTPS_URL};
+use esp32c6_freertos_demo::config::{ProvisioningState, WifiMode};
 use esp32c6_freertos_demo::contract::DEVICE_ID;
-use esp32c6_freertos_demo::status::{format_wifi_status, select_security, WifiSecurity};
+use esp32c6_freertos_demo::status::{
+    format_device_status, format_wifi_status, select_security, WifiSecurity,
+};
 use esp32c6_freertos_demo::telemetry::{
     build_telemetry_payload, is_success_status, redact_url, should_post_telemetry,
 };
 
 #[test]
-fn req_sta_001_status_strings_match_contract() {
+fn req_sta_001_wifi_status_strings_match_contract() {
     assert_eq!(format_wifi_status(false, "", None), "disconnected");
     assert_eq!(format_wifi_status(false, "   ", None), "disconnected");
     assert_eq!(format_wifi_status(false, "LabAP", None), "connecting:LabAP");
@@ -25,16 +28,46 @@ fn req_sta_001_status_strings_match_contract() {
 }
 
 #[test]
-fn req_sec_002_security_selection() {
+fn req_sta_001_device_status_reports_the_provisioning_state() {
     assert_eq!(
-        select_security(&passphrase(12)),
-        Some(WifiSecurity::Wpa2OrBetter)
+        format_device_status(ProvisioningState::Unprovisioned, true, "LabAP", Some("192.0.2.42")),
+        "unprovisioned"
     );
-    let open = select_security("");
-    if cfg!(feature = "insecure-lab") {
-        assert_eq!(open, Some(WifiSecurity::Open));
-    } else {
-        assert_eq!(open, None);
+    assert_eq!(
+        format_device_status(ProvisioningState::Faulted, true, "LabAP", Some("192.0.2.42")),
+        "fault"
+    );
+    assert_eq!(
+        format_device_status(ProvisioningState::Locked, true, "LabAP", Some("192.0.2.42")),
+        "connected:192.0.2.42"
+    );
+    assert_eq!(
+        format_device_status(ProvisioningState::Locked, false, "LabAP", None),
+        "connecting:LabAP"
+    );
+}
+
+#[test]
+fn req_sec_002_security_selection_follows_the_mode() {
+    assert_eq!(
+        select_security(WifiMode::Wpa3, &passphrase(12)),
+        Some(WifiSecurity::Wpa3Personal)
+    );
+    assert_eq!(
+        select_security(WifiMode::Wpa2, &passphrase(12)),
+        Some(WifiSecurity::Wpa2Personal)
+    );
+}
+
+#[test]
+fn req_sec_002_open_networks_only_in_lab_builds() {
+    for mode in [WifiMode::Wpa3, WifiMode::Wpa2] {
+        let open = select_security(mode, "");
+        if cfg!(feature = "insecure-lab") {
+            assert_eq!(open, Some(WifiSecurity::Open));
+        } else {
+            assert_eq!(open, None);
+        }
     }
 }
 

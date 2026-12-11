@@ -1,12 +1,12 @@
 //! Unit tests: validation and normalisation of provisioning input
-//! (REQ-PROV-001, REQ-PROV-002, REQ-PROV-003).
+//! (REQ-PROV-001, REQ-PROV-002, REQ-PROV-003, REQ-PROV-007).
 
 mod common;
 
 use common::{hex_psk, passphrase};
 use esp32c6_freertos_demo::config::{
     normalize_password, normalize_ssid, normalize_telemetry_url, validate_passphrase,
-    validate_ssid, validate_telemetry_url, ConfigError,
+    validate_passphrase_for_mode, validate_ssid, validate_telemetry_url, ConfigError, WifiMode,
 };
 use esp32c6_freertos_demo::contract::{
     MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MIN_PASSPHRASE_BYTES,
@@ -97,6 +97,45 @@ fn req_prov_002_empty_passphrase_policy() {
     }
 }
 
+// --- Wi-Fi mode ------------------------------------------------------------------------
+
+#[test]
+fn req_prov_007_mode_parsing_is_case_insensitive_and_trimmed() {
+    assert_eq!(WifiMode::parse("wpa3"), Some(WifiMode::Wpa3));
+    assert_eq!(WifiMode::parse(" WPA3\r\n"), Some(WifiMode::Wpa3));
+    assert_eq!(WifiMode::parse("Wpa2"), Some(WifiMode::Wpa2));
+    for bad in ["", "wpa", "wpa2-wpa3", "wpa3-enterprise", "open", "none", "wep"] {
+        assert_eq!(WifiMode::parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn req_prov_007_mode_default_and_spelling() {
+    assert_eq!(WifiMode::default(), WifiMode::Wpa3);
+    assert_eq!(WifiMode::Wpa3.as_str(), "wpa3");
+    assert_eq!(WifiMode::Wpa2.as_str(), "wpa2");
+}
+
+#[test]
+fn req_prov_007_wpa3_rejects_a_raw_hex_key() {
+    assert_eq!(
+        validate_passphrase_for_mode(WifiMode::Wpa3, &hex_psk()),
+        Err(ConfigError::Wpa3Passphrase)
+    );
+    assert_eq!(validate_passphrase_for_mode(WifiMode::Wpa2, &hex_psk()), Ok(()));
+}
+
+#[test]
+fn req_prov_007_both_modes_accept_a_normal_password() {
+    for mode in [WifiMode::Wpa3, WifiMode::Wpa2] {
+        assert_eq!(validate_passphrase_for_mode(mode, &passphrase(20)), Ok(()));
+        assert_eq!(
+            validate_passphrase_for_mode(mode, &passphrase(7)),
+            Err(ConfigError::PassphraseLength)
+        );
+    }
+}
+
 // --- Telemetry URL ---------------------------------------------------------------------
 
 #[test]
@@ -113,7 +152,7 @@ fn req_prov_003_url_accepts_https_forms() {
 }
 
 #[test]
-fn req_prov_003_empty_url_disables_telemetry() {
+fn req_prov_003_empty_url_is_unset() {
     assert_eq!(validate_telemetry_url(""), Ok(()));
     assert_eq!(normalize_telemetry_url("  \r\n"), "");
 }
