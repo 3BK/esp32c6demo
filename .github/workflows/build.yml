@@ -96,6 +96,8 @@ jobs:
           source "$HOME/export-esp.sh"
           command -v riscv32-esp-elf-gcc
           riscv32-esp-elf-gcc --version
+          cat "$HOME/export-esp.sh"
+          find "$HOME/.espressif" -name 'riscv32-esp-elf-gcc' 2>/dev/null || true
           rustc --version
           rustup toolchain list
           env | grep -E 'RUST|ESP|IDF|CARGO' || true
