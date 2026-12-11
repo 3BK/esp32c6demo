@@ -35,15 +35,19 @@ declares a Cargo `links` key, so Cargo refuses to put 0.38 and 0.39 in one build
 Dependabot is told to skip the 0.54 line (`.github/dependabot.yml`) and the validator fails if the
 lock ever holds two `esp-idf-*` versions.
 
-To move forward, one of these has to happen; none was attempted here because it cannot be verified
-without a build:
+To move forward, one of these has to happen:
 
 1. `esp32-nimble` publishes a release that accepts `esp-idf-svc` 0.54. Then bump the three `esp-idf-*`
    entries together, set `ESP_IDF_VERSION` to the newest stable ESP-IDF that `esp-idf-sys` 0.39 supports,
    run `cargo update`, remove the Dependabot ignore entries.
-2. Replace the BLE layer. `nimble-rs` (sysgrok/nimble-rs) is a newer wrapper from the `esp-idf` maintainers;
-   it is a different API, so `src/firmware.rs` would need a rewrite.
-3. Patch `esp32-nimble` from a Git revision that already supports 0.54, if one exists (not checked).
+2. **Replace the BLE layer.** Done in 0.5.0 as an opt-in adapter on ESP-IDF's own NimBLE host (`--features
+   ble-idf`, no BLE crate), behind a tested profile, with a gated cut-over. It has not been compiled or run, so it is
+   not the default. Evidence, options considered and the procedure: [BLE-LAYER.md](BLE-LAYER.md). `nimble-rs`
+   (`sysgrok/nimble-rs`) was evaluated and is **not** a drop-in: its documentation calls it a work in progress, async,
+   with its own NimBLE host build. An earlier revision of this document described it as a newer wrapper of the same
+   kind; that was wrong.
+3. Patch `esp32-nimble` from a Git revision that already supports 0.54, if one exists (not checked; its `main`
+   branch shows a recent "Update esp-idf version" commit).
 
 ## The stable toolchain and `RUSTC_BOOTSTRAP`
 
@@ -83,6 +87,7 @@ cargo fw-flash                                 # build, flash and open the monit
 - `sdkconfig.defaults` is applied automatically; the generated `sdkconfig` is git-ignored.
 - Binary: `target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo`.
 - Lab build with open Wi-Fi and HTTP allowed: `cargo fw --features insecure-lab`. Never publish such a build.
+- Experimental BLE adapter on ESP-IDF's own NimBLE host: `cargo fw --features ble-idf` (see [BLE-LAYER.md](BLE-LAYER.md)).
 
 ### Try a different ESP-IDF version
 
@@ -118,10 +123,12 @@ Linux, macOS and Windows. The ESP-IDF crates are target-specific dependencies an
 | File | Covers |
 |------|--------|
 | `tests/provisioning_validation.rs` | SSID, passphrase, Wi-Fi mode and URL validation |
-| `tests/provisioning_lifecycle.rs` | staging, commit, write-once lock, loading from storage, redaction |
-| `tests/factory_reset.rs` | button-hold timer |
-| `tests/telemetry_and_status.rs` | status strings, security selection, payload, redaction, posting policy |
-| `tests/contract_consistency.rs` | Rust constants versus the JSON contracts |
+| `tests/provisioning_lifecycle.rs` | staging, commit, write-once lock, loading from storage, staged values dying with the connection, commit readiness, read-back match, wipe, redaction |
+| `tests/gatt_profile.rs` | BLE profile: access rules, link security, ATT error mapping, commit flow, UUID parsing |
+| `tests/resilience.rs` | pairing lock-out and reconnect back-off |
+| `tests/factory_reset.rs` | button-hold timer, including the 100 ms HMI sampling rate |
+| `tests/telemetry_and_status.rs` | status strings, indicator pattern, security selection, payload, redaction, posting policy |
+| `tests/contract_consistency.rs` | Rust constants versus the JSON contracts, ATT codes, indicator pin |
 | `tests/common/mod.rs` | synthetic fixtures only |
 
 Rules: no `#[cfg(test)]` modules in `src/` (CI fails if one appears); every test is named
@@ -146,7 +153,7 @@ Permissions: `contents: read` only. Runner: `ubuntu-24.04`.
 | `contracts` | `scripts/validate_contracts.py`: contracts, Rust constants, lockfile versus manifest, single `esp-idf-*` versions, toolchain and ESP-IDF pins versus docs, workflow policy, `unsafe` hygiene, CNSA documentation, traceability | yes |
 | `host-tests` | rustfmt and clippy (advisory), unit tests with default features and with `insecure-lab` | tests: yes |
 | `audit` | `cargo-audit` against `Cargo.lock` | yes |
-| `firmware` | resolves and validates the version inputs, installs the toolchain, caches ESP-IDF and tools, `cargo fw --locked`, **verifies the generated `sdkconfig`**, flash images, SHA-384 and SHA-256 checksums, build record, artifact upload | yes (needs `contracts` and `host-tests`) |
+| `firmware` (matrix) | resolves and validates the version inputs, installs the toolchain, caches ESP-IDF and tools, `cargo fw --locked`, **verifies the generated `sdkconfig`**, flash images, SHA-384 and SHA-256 checksums, build record, artifact upload. **Two entries:** the default `esp32-nimble` adapter (blocking) and the experimental raw-NimBLE adapter (`--features ble-idf`: `continue-on-error`, no images, no upload) | default entry: yes (needs `contracts` and `host-tests`) |
 
 ### The `sdkconfig` check (three tiers)
 
@@ -155,8 +162,8 @@ Kconfig silently ignores unknown symbols, so the firmware job inspects the gener
 | Tier | Settings | Result |
 |------|----------|--------|
 | Required | `CONFIG_BT_NIMBLE_ENABLED=y`, `CONFIG_BT_NIMBLE_SM_SC=y`, `# CONFIG_BT_NIMBLE_SM_LEGACY is not set`, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y`, `CONFIG_LIBC_NEWLIB=y` | build fails if absent |
-| Forbidden | `BT_NIMBLE_SM_LEGACY`, `MBEDTLS_CHACHA20_C`, `MBEDTLS_POLY1305_C`, `MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_RENEGOTIATION` | build fails if `=y`; "confirmed off" if explicitly unset; a notice if the symbol does not exist in this ESP-IDF |
-| Advisory | NimBLE security and bond storage, TLS 1.2 and 1.3, client-only TLS, WPA3 SAE, time and date checks, panic-reboot | warning if absent |
+| Forbidden | `BT_NIMBLE_SM_LEGACY`, `BT_NIMBLE_NVS_PERSIST` (no persisted BLE bonds), `MBEDTLS_CHACHA20_C`, `MBEDTLS_POLY1305_C`, `MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_RENEGOTIATION` | build fails if `=y`; "confirmed off" if explicitly unset; a notice if the symbol does not exist in this ESP-IDF |
+| Advisory | NimBLE security, a single BLE connection (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`), TLS 1.2 and 1.3, client-only TLS, WPA3 SAE, time and date checks, panic-reboot | warning if absent |
 
 A "does not exist" notice means the setting has no effect to check, not that the behaviour is as intended:
 ESP-IDF 6 uses Mbed TLS 4, whose symbol set differs from 5.x. The evidence for the negotiated TLS suite is the
@@ -205,7 +212,7 @@ Aligned with, not certified against:
 | libc or time_t type errors with ESP-IDF 6.x | The libc selection does not match: keep `CONFIG_LIBC_NEWLIB=y`, or follow the picolibc steps above. |
 | ESP-IDF install or Python virtual-environment step fails | A system Python newer than the ESP-IDF release supports (do not use `ubuntu-latest`); or a network issue. Set `ESP_IDF_TOOLS_INSTALL_DIR` to a persistent location. |
 | `sdkconfig lacks required setting` / `forbidden setting` in CI | The setting did not reach the build, or a forbidden one is on: a renamed Kconfig symbol or an ESP-IDF version change. Fix `sdkconfig.defaults` for that ESP-IDF version. |
-| Rust errors in `src/firmware.rs` about `reject`, `security()`, `get_advertising().stop()`, `PinDriver::input` or `Send`/`Sync` on the NVS partition | These API uses could not be compiled here (see below). Check the `esp32-nimble` 0.13 and `esp-idf-svc` 0.53 documentation for the current names and adjust that one file; the library crate does not depend on them. |
+| Rust errors in `src/ble_wrapper.rs`, `src/ble_idf.rs` or `src/platform.rs` | These API uses could not be compiled here; the exact identifiers are listed in [BLE-LAYER.md](BLE-LAYER.md#identifiers-to-check-first-when-a-build-fails). Adjust that one file; the rules are in the library crate and do not depend on them. A `Send`/`Sync` error on `BleContext` means `EspNvsPartition` is not shareable between threads: wrap it in `Arc<Mutex<..>>` inside `BleContext`. |
 | Host tests try to build ESP-IDF | A `--target` for the ESP target was passed to `cargo test`; remove it. |
 | Device boots into ROM download mode after a factory reset | The BOOT button was still held at restart. Release it when the console says so (GPIO9 low at reset selects download mode). |
 
@@ -219,10 +226,14 @@ of the Rust.
 **Not run** (no Rust toolchain or network access in the authoring environment): `cargo build`, `cargo test`,
 `cargo clippy`, `cargo fmt`, the ESP-IDF build, the GitHub Actions workflow, and any hardware test. In particular
 unverified: the stable-plus-`RUSTC_BOOTSTRAP` build; ESP-IDF 6.0.3 with the locked crate set; that every Kconfig
-symbol in `sdkconfig.defaults` exists in ESP-IDF 6.0.3; and these `src/firmware.rs` API uses: rejecting an ATT
-write from the `esp32-nimble` write callback (`args.reject()`), the BLE security builder calls, stopping
-advertising, `PinDriver::input` on GPIO9, using the NVS partition from the write callback (needs `Send + Sync`),
-`nvs_flash_deinit/erase`, `hal::reset::restart` and passing `None` as the Wi-Fi NVS partition.
+symbol in `sdkconfig.defaults` exists in ESP-IDF 6.0.3; the whole raw-NimBLE adapter and `platform.rs`; in the
+default adapter `BLEConnDesc::encrypted()`/`authenticated()`, `AuthReq::Mitm`/`Sc` and `BLEAdvertising::stop()`; and in
+`firmware.rs` passing `None` as the Wi-Fi NVS partition and the `esp-idf-svc` SNTP and HTTP configuration. The Rust
+test files were checked by reading and against a Python model of the logic, **not compiled**: expect the first
+`cargo test` to report a few type or import errors that are quick to fix.
+
+The Python model (`model3`, kept out of the package) covers the new lifecycle, GATT-profile, pairing-guard,
+back-off, status and indicator logic with the same vectors the Rust tests assert, in both feature modes.
 
 ## Sources (read 11 Dec 2026)
 
@@ -235,3 +246,4 @@ advertising, `PinDriver::input` on GPIO9, using the NVS partition from the write
 - Tools: <https://lib.rs/crates/ldproxy>, <https://crates.io/crates/espflash>, <https://docs.rs/crate/cargo-audit/latest>, <https://lib.rs/crates/embuild>
 - Actions: <https://github.com/actions/checkout/releases>, <https://github.com/actions/upload-artifact/releases>, <https://github.com/actions/cache>
 - Cryptography and Wi-Fi sources: see [CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md#sources)
+- BLE layer sources: see [BLE-LAYER.md](BLE-LAYER.md#sources-read-2026-12-11); STPA sources: [STPA-ANALYSIS.md](STPA-ANALYSIS.md#8-references)

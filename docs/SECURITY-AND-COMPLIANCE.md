@@ -8,7 +8,9 @@ against the frameworks you named. They are not an attestation, audit result or c
 clause-level mapping to Ontario GO-ITS, CCCS and TSSA/CSA material should be confirmed by your standards
 owner. Statuses are: **Implemented**, **Partial** (works but has a stated limit) and **Gap** (documented,
 not implemented). Cryptographic strength against NSA's CNSA 1.0 and 2.0 is assessed separately in
-[CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md), including the gap register G1 to G11.
+[CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md), including the gap register G1 to G11. A systems-theoretic hazard analysis
+(STAMP/STPA) of the provisioning, reset and build processes is in [STPA-ANALYSIS.md](STPA-ANALYSIS.md); the
+threats below that came from it are marked *(STPA)*.
 
 ## Assets and trust boundaries
 
@@ -26,9 +28,9 @@ Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/
 
 ## Threats and controls
 
-| ID | Threat | Control in 0.4.0 | Residual |
+| ID | Threat | Control in 0.5.0 | Residual |
 |----|--------|------------------|----------|
-| T1 | Anyone in BLE range writes Wi-Fi settings or reads the URL (CWE-306, CWE-319) | LE Secure Connections, MITM, bonding; `*_ENC` and `*_AUTHEN` on every characteristic; legacy pairing disabled; random per-boot passkey; configuration characteristics write-only | passkey on the console only (R1); BLE crypto is not CNSA (G2) |
+| T1 | Anyone in BLE range writes Wi-Fi settings or reads the URL (CWE-306, CWE-319) | LE Secure Connections with MITM protection, **no bonding**; `*_ENC` and `*_AUTHEN` on every characteristic and a link check in the tested profile; legacy pairing disabled; random passkey; configuration characteristics write-only; one connection at a time | passkey on the console only (R1); BLE crypto is not CNSA (G2) |
 | T2 | A paired or compromised client **changes the configuration after deployment** (repoints telemetry, swaps the SSID) (CWE-284, CWE-345) | write-once: stage, one validated commit, then every write rejected; BLE advertising stops; lock is a persisted marker, reboot never unlocks | physical factory reset is possible by design (T10) |
 | T3 | Malformed or oversized writes cause persistent boot failure or stop the main loop (CWE-20, CWE-400) | validation at stage, at commit and at load; 512-byte cap; invalid stored data gives `fault`, not a crash; errors never leave the main loop | none known |
 | T4 | Telemetry sent in clear text or to an impersonated server (CWE-319, CWE-295) | HTTPS only by default; certificate bundle validation; 10 s timeout; collector TLS policy in the contract | trust set is the default bundle (R4, G4); suites not pinned on the device (G3); no client authentication (R5) |
@@ -38,13 +40,17 @@ Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/
 | T8 | Physical access reads secrets from flash (CWE-312) | factory reset erases NVS; nothing else by default | R2: enable flash and NVS encryption for production (XTS-AES-128 only on ESP32-C6, G7) |
 | T9 | Compromised dependency or tool in the build (supply chain) | `--locked`, pinned toolchain and tools, `cargo-audit`, Dependabot, SHA-384 checksums and build record | tags rather than SHAs for actions (R8) |
 | T10 | Someone with physical access wipes or re-provisions a device | 10 s hold of a button that is reachable only at the device; the reset also destroys the old secrets; a new pairing needs the serial-console passkey; the old BLE bond is erased | physical access defeats the lock by design (R14); secure boot and a sealed enclosure raise the bar |
+| T12 *(STPA)* | A party in range brute-forces the 6-digit passkey (CWE-307) | pairing lock-out: 5 failed sessions, then advertising stops for 60 s, doubling to 15 min, passkey rotated; counters reset by a secure pairing | whether NimBLE enforces the Security Manager's own repeated-attempts delay is unverified; the lock-out can be used to deny commissioning for a while (R19) |
+| T13 *(STPA)* | A commit uses values staged by someone else earlier, or a stale authorisation survives (CWE-285, CWE-613) | staged values discarded when a connection starts or ends; no bonds, nothing persisted by the BLE stack | none known |
+| T14 *(STPA)* | The owner cannot reset the device because it is busy, or a reset races a commit and leaves a half-configured device (CWE-362) | reset button sampled by its own 100 ms task; reset takes the commit lock, erases storage first, then wipes RAM and stops Wi-Fi | physical access defeats the lock by design (R14) |
+| T15 *(STPA)* | Telemetry follows a redirect to cleartext or another host (CWE-601) | contract: the collector must not redirect | the client's behaviour is unverified; HAT-5 case (e) (R20) |
 | T11 | Lab-only insecure options reach a release | feature is off by default; CI builds default features; validator checks the release command | none known |
 
 ## Control mapping
 
 | Topic | ISO/IEC 27001:2022 Annex A | NIST SP 800-53 r5 | PCI DSS 4.0.1 (by analogy) | CIS Controls v8 | Canadian / Ontario references | Implementation | Status |
 |-------|---------------------------|-------------------|-----------------------------|-----------------|-------------------------------|----------------|--------|
-| Device access control and authentication | A.5.15, A.8.5 | AC-3, AC-18, IA-3, IA-5 | 8.3 | 4, 6 | GO-ITS 25 (security) family | authenticated, encrypted BLE; per-boot passkey; advertising only while unprovisioned | Partial |
+| Device access control and authentication | A.5.15, A.8.5 | AC-3, AC-7, AC-18, IA-3, IA-5 | 8.3, 8.3.4 | 4, 6 | GO-ITS 25 (security) family | authenticated, encrypted, unbonded BLE; random passkey; lock-out after repeated failures; advertising only while unprovisioned | Partial |
 | Configuration change control (runtime) | A.8.9, A.8.32 | CM-3, CM-5, CM-6 | 2.2.1, 6.5.1 | 4.1 | | write-once lock; physical factory reset | Implemented |
 | Input validation | A.8.28 | SI-10, SI-11 | 6.2.4 | 16 | | `config.rs`, tests `req_prov_*` | Implemented |
 | Secrets in logs and artifacts | A.8.12, A.8.15 | IA-5(7), SI-11 | 6.2.4 | 3, 16 | | redaction, write-only characteristics, no build-time secrets | Implemented |
@@ -53,7 +59,8 @@ Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/
 | Time synchronisation | A.8.17 | AU-8, SC-45 | 10.6 | 8.4 | | SNTP, gate before TLS | Partial |
 | Wireless security | A.8.20, A.8.21 | AC-18, SC-40 | 2.3 | 12.6 | GO-ITS 25 | WPA3 default / WPA2 explicit, thresholds, no open networks | Partial |
 | Secure configuration baseline | A.8.9 | CM-2, CM-6, CM-7 | 2.2.1 | 4.1 | | `sdkconfig.defaults`, pinned ESP-IDF, CI `sdkconfig` check | Implemented |
-| Secure development and testing | A.8.25 to A.8.29 | SA-11, SA-15, SI-10 | 6.2.1, 6.2.4 | 16 | | tests in `tests/`, contracts, CI gates, `SAFETY:` rule, review checklist | Implemented |
+| Secure development and testing | A.8.25 to A.8.29 | SA-11, SA-15, SI-10, SA-8 | 6.2.1, 6.2.4 | 16 | | tests in `tests/`, contracts, CI gates, `SAFETY:` rule, review checklist, STPA analysis | Implemented |
+| Change management of security components | A.8.32 | CM-3, CM-4, SA-10 | 6.5.1 | 16 | | replaceable BLE adapter behind a tested profile, gated cut-over ([BLE-LAYER.md](BLE-LAYER.md)) | Implemented (cut-over not yet done) |
 | Vulnerability and component inventory | A.8.8 | RA-5, SI-2, CM-8 | 6.3.1, 6.3.2, 6.3.3 | 2.1, 7, 16.4 | | `cargo-audit`, `Cargo.lock` shipped with artifacts, Dependabot | Partial (no SBOM file) |
 | Supply chain and build integrity | A.5.21, A.8.32 | SA-10, SR-3, SR-4, SI-7 | 6.3.2, 6.5.1 | 16 | | locked, pinned, SHA-384 checksums, build record | Partial (R8) |
 | Fail-safe behaviour | A.8.27 | SC-24, SI-17 | | | | panic reboot, watchdog, no remote termination, `fault` state | Implemented |
@@ -103,7 +110,7 @@ Some of these burn eFuses and cannot be undone, so they are decisions, not defau
 |----|------|-----------------------|
 | R1 | Passkey is shown on the console; anyone with the serial port can pair | accept for lab; define out-of-band delivery for production |
 | R2 | Wi-Fi passphrase and URL are plaintext in NVS unless flash/NVS encryption is enabled | enable before any field deployment |
-| R3 | Before first use the device advertises and pairing is the only protection; a pairing-attempt lockout beyond NimBLE's behaviour is not implemented | provision in a controlled place; consider a time-limited window |
+| R3 | Before first use the device advertises and pairing is the only protection; the application-level lock-out (T12) limits guessing but is not time-limited per provisioning window | provision in a controlled place; consider a time-limited window |
 | R4 | Default full CA bundle widens the trust set | switch to a custom bundle |
 | R5 | No device authentication to the collector; device id is a constant | add mTLS or tokens and per-device ids |
 | R6 | No OTA update or rollback | choose an update mechanism |
@@ -112,9 +119,18 @@ Some of these burn eFuses and cannot be undone, so they are decisions, not defau
 | R9 | Merged image falls back to `espflash`'s bundled bootloader if the project-built one is not found (CI warns) | confirm the first CI run finds the project bootloader |
 | R10 | This package was not compiled or run on hardware by its author (see BUILD-AND-TEST) | run CI and the hardware acceptance tests |
 | R11 | The stable toolchain builds `std` for a Tier-3 target through `RUSTC_BOOTSTRAP=1`, which the Rust project does not support outside building the standard library | accept for the demo and watch CI; use the documented pinned-nightly fallback |
-| R12 | The crate set is held back by `esp32-nimble` and ESP-IDF is 6.0.3 rather than 6.1.1 | track `esp32-nimble`; decide on a BLE-layer replacement if it stalls; re-run `cargo audit` on every change |
+| R12 | The crate set is held back by `esp32-nimble` and ESP-IDF is 6.0.3 rather than 6.1.1 | follow the gated cut-over in [BLE-LAYER.md](BLE-LAYER.md); re-run `cargo audit` on every change |
 | R13 | Kconfig ignores unknown symbols; the TLS-hardening symbols come from ESP-IDF 5.x and may not exist in 6.0.3 | read the CI `sdkconfig` report; rely on HAT-5 for the actual TLS behaviour; extend the check when adding settings |
 | R14 | The lock can be removed by anyone with physical access to the BOOT button (by design), and the lock marker is plaintext in NVS | place the device so the button is not publicly reachable; enable secure boot and flash encryption; accept for non-NSS use |
 | R15 | A device whose stored configuration becomes invalid (corruption) shows `fault` and needs a physical reset | acceptable; document the field procedure |
 | R16 | Neither Wi-Fi Personal mode, nor the BLE link, is CNSA-aligned | see G1 and G2 in the CNSA document; decide whether CNSA applies to this deployment |
 | R17 | The API calls listed under "Not run" in BUILD-AND-TEST are unverified; a wrong call would fail the firmware build, not weaken a control | first CI run |
+| R18 | The STPA analysis was done by one analyst without review or a workshop; hazards or unsafe control actions may be missing | run a review with security, operations and the device owner; re-run on the triggers listed in STPA-ANALYSIS.md |
+| R19 | The pairing lock-out can be triggered by anyone in range, which denies commissioning for 60 s up to 15 min (a reboot clears it); casual connect-and-leave scans count as failures | accept: the alternative is unlimited guessing; commission in a controlled place |
+| R20 | Whether the HTTP client follows a redirect (including to `http://` or another host) is unverified | HAT-5 case (e) before any field use; the collector must not redirect |
+| R21 | The default adapter keeps the original combined advertisement (name plus 128-bit UUID need 32 of 31 bytes) and cannot terminate a connection after a commit; both are unverified | HAT-18 and HAT-11 (c); the raw adapter fixes both once it passes HAT-19 |
+| R22 | The raw-NimBLE adapter and `platform.rs` have never been compiled or run | BLE-LAYER.md cut-over gates G1 to G5 |
+| R23 | The read-back after persisting goes through the NVS API and cannot see faults that API hides; overwriting secrets in RAM is best-effort (copies made by the allocator or the BLE stack are not reachable) | accept; enable flash and NVS encryption for field use (R2) |
+| R24 | While a Wi-Fi connect or a POST blocks the main loop (up to the 10 s timeout) the BLE status and advertising decisions are not updated | accept; the reset button and the indicator no longer depend on the loop |
+| R25 | An operator can commit values with a typo; the only correction is a physical factory reset | accept: operations decision; a confirmation protocol would need client-side support that cannot be tested here |
+| R26 | Release artifacts are unsigned and carry no build provenance attestation; the only protection is naming, checksums and the rule to flash artifacts of `main` pushes only | add build provenance attestation and Secure Boot signing (R6, G6) |

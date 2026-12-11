@@ -101,6 +101,34 @@ endpoint (URL). "Reset" is read as a physical factory reset; a plain reboot does
 | F-55 | Info | docs | CNSA 1.0 cannot be met end to end on this platform: BLE pairing (P-256, AES-128), WPA2/WPA3-Personal (CCMP-128), ESP32-C6 flash encryption (XTS-AES-128) and Secure Boot (RSA-3072 or ECDSA-256 only) all fall short or are unverified; no post-quantum algorithm was found. | [CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md) with algorithm inventory and gap register G1 to G11; WPA3-Enterprise 192-bit identified as the supported CNSA-aligned Wi-Fi route. |
 | F-56 | Low | `README.md`, `OPERATIONS.md` | Devices flashed with 0.3.x have no commit marker and would silently become unprovisioned. | Upgrade note: re-provision; stale values are ignored (REQ-PROV-006). |
 
+## Review of 0.4.0: BLE layer, STAMP/STPA analysis (resulting in 0.5.0)
+
+Requests: replace the BLE layer if necessary; review and update tests, contracts, documentation and source; add a
+STAMP/STPA analysis; revise the package to minimise losses. The loss-oriented findings come from
+[STPA-ANALYSIS.md](STPA-ANALYSIS.md) and carry its UCA or loss-scenario ID.
+
+| ID | Sev | File | Finding | Resolution (0.5.0) |
+|----|-----|------|---------|--------------------|
+| F-57 | Medium | `firmware.rs` | The indicator toggled GPIO4, which pin guides list as a strapping pin (MTMS) and a default JTAG pin: a load on it can change how the chip boots (LS-10). The comment in the code said it avoided strapping pins. | Indicator on GPIO10; a unit test keeps it out of the strapping, JTAG, USB and flash sets (REQ-HMI-002). The pin lists come from third-party guides; check the datasheet. |
+| F-58 | Medium | `firmware.rs` | **self-found:** `PinDriver::input(pin)` was called with one argument, but the current `esp-idf-hal` documentation shows `input(pin, pull)`: a likely compile error that depends on the release. | GPIO through the ESP-IDF C API in `platform.rs`. |
+| F-59 | High | `firmware.rs` | The reset button was sampled once per main-loop iteration with a 1 s credit cap. A POST to a hanging collector blocks the loop for its 10 s timeout, so a real 10 s hold needed about 100 s (LS-3, UCA-4.1). | Own `hmi` task, 100 ms period (REQ-SEC-014). |
+| F-60 | Medium | `firmware.rs` | **self-found:** the factory reset did not take the commit lock and left the old configuration running from RAM, with Wi-Fi up, for up to 30 s (LS-4, UCA-2.5, UCA-4.4). | Reset takes the lock, erases first, then wipes RAM (passphrases overwritten); the main loop stops Wi-Fi (REQ-SEC-013). |
+| F-61 | Medium | `config.rs` | Staged values lived until reboot, so a commit could use values another connection had written (LS-2, UCA-2.7). | `clear_staged` on every connection start and end (REQ-PROV-010). |
+| F-62 | Medium | `firmware.rs` | No limit on pairing attempts; one passkey per boot (LS-1, UCA-1.2). | `PairingGuard` lock-out with doubling, passkey rotation, one connection at a time (REQ-SEC-010). |
+| F-63 | Medium | adapters, `sdkconfig.defaults` | Bonding was on and bonds were persisted in NVS, so a once-paired client kept its authorisation across reboots, outliving the per-boot passkey (UCA-1.3). | No bonding, `CONFIG_BT_NIMBLE_NVS_PERSIST=n` (forbidden by CI), `AuthReq::Bond` removed (REQ-SEC-012). |
+| F-64 | Medium | `firmware.rs` | The persisted data was not read back, and a failed write could leave the marker behind (LS-5, UCA-2.3). | Read-back and comparison; marker removed on mismatch (REQ-PROV-012). |
+| F-65 | Medium | `firmware.rs` | A wrong passphrase was retried every 5 s for ever, with a blocking 2 s delay (LS-6, UCA-3.6). | Exponential back-off 5 s to 5 min (REQ-REL-001); blocking delay removed. |
+| F-66 | Low | contract, `status.rs` | The status `unprovisioned` did not say whether a commit would succeed, and rejections had one generic error (UCA-2.6, UCA-3.11). | `unprovisioned:ready/missing/invalid`, ATT error codes 128-142 (REQ-PROV-011, REQ-GATT-002). Contract 3.0.0. |
+| F-67 | Medium | `firmware.rs` | Advertising was stopped up to 5 s after a commit and a connected client was left connected (LS-11, UCA-3.1, UCA-3.2). | Decision every 500 ms; raw adapter terminates the connection (REQ-SEC-009). |
+| F-68 | Medium | `firmware.rs` | The BLE rules sat inside library-specific callbacks and could not be tested or moved to another library (UCA-5.5). | `gatt.rs` profile (REQ-GATT-001..003), thin adapters, 14 new profile tests. |
+| F-69 | Low | `firmware.rs` | **self-found:** `unsafe` blocks were spread through the orchestration file. | All `unsafe` in `platform.rs` and `ble_idf.rs`; the validator rejects it elsewhere. |
+| F-70 | Info | `docs/BUILD-AND-TEST.md` | **self-found:** `nimble-rs` was described as a newer wrapper from the esp-idf maintainers with a different API. Its documentation calls it a work in progress, async, with its own NimBLE host build. | Corrected in BUILD-AND-TEST; evidence in BLE-LAYER.md. |
+| F-71 | Info | `docs/BLE-LAYER.md` | The `esp32-nimble` constraint: replacement was asked for "if necessary". It is not necessary to run the demo; it is necessary only to reach `esp-idf-svc` 0.54. A blind replacement would add unverified `unsafe` on the attacker-reachable side. | Replacement written and made **opt-in**; default unchanged; gated cut-over (BLE-LAYER.md). |
+| F-72 | Medium | `ble_wrapper.rs` | **self-found, unverified:** name (14 bytes) and 128-bit UUID (18 bytes) in one legacy payload need 32 of 31 bytes; this is also what the original code did (LS-9, UCA-3.4). | Raw adapter splits them; HAT-18; R21. |
+| F-73 | Low | contract | Whether the HTTP client follows a redirect to cleartext or another host is unknown (LS-7, UCA-3.9). | `redirectPolicy` in the telemetry contract 1.3.0; HAT-5 case (e); R20. |
+| F-74 | Low | `build.yml` | Artifacts of pull-request builds were named like releases (LS-8, UCA-5.1). | Artifact named with the commit; `BUILD-INFO.txt` states the event; documented rule (REQ-BLD-006). |
+| F-75 | Low | `build.yml` | The sdkconfig check did not guard the BLE bond setting or the connection limit. | `BT_NIMBLE_NVS_PERSIST` forbidden, `BT_NIMBLE_MAX_CONNECTIONS=1` advisory. |
+
 ## Not changed, owner decision needed
 
 - **WPA3-Enterprise 192-bit** (the CNSA-aligned Wi-Fi mode): needs certificate provisioning and an enterprise
@@ -110,7 +138,9 @@ endpoint (URL). "Reset" is read as a physical factory reset; a plain reboot does
 - **Application-layer protection of the passphrase over BLE** (G2) or a wired provisioning bench.
 - **LICENSE**, **CODEOWNERS** and branch protection (require `contracts`, `host-tests` and `firmware` on `main`),
   and the security contact in `SECURITY.md`.
-- **BLE layer:** decide how to leave the `esp32-nimble` constraint (F-31) before the ESP-IDF 6.0 line reaches end
-  of support.
+- **BLE layer cut-over** ([BLE-LAYER.md](BLE-LAYER.md)): compile the raw adapter, review its `unsafe`, run HAT-19,
+  then switch the default; bump `esp-idf-svc` as a separate change afterwards.
+- **STPA review:** a workshop with security, operations and the device owner (R18).
+- **Typos at commit** (R25), **artifact signing** (R26) and **redirect behaviour** (R20) need decisions or tests.
 - **Dependency review:** `Cargo.lock` is unchanged apart from the package version; `cargo-audit` runs in CI but was
   not run during this review.

@@ -1,27 +1,32 @@
 # Architecture
 
-Practice: ISO/IEC/IEEE 42010 style architecture description (stakeholders, views, decisions).
+Practice: ISO/IEC/IEEE 42010 style architecture description (stakeholders, views, decisions). The hazard-oriented
+control structure of the same system is in [STPA-ANALYSIS.md](STPA-ANALYSIS.md#3-step-2---control-structure).
 
 ## Context
 
 ```mermaid
 flowchart LR
-    Client["BLE provisioning client<br/>(phone / laptop)"] -- "BLE, LE Secure Connections<br/>encrypted + authenticated<br/>first use only" --> Dev
+    Client["BLE provisioning client<br/>(phone / laptop)"] -- "BLE, LE Secure Connections<br/>encrypted + authenticated, not bonded<br/>first use only" --> Dev
     subgraph Dev["ESP32-C6 firmware"]
-        BLE["NimBLE GATT server"]
+        BLE["BLE adapter<br/>(esp32-nimble or raw NimBLE)"]
+        PROF["GATT profile<br/>(rules, ATT errors)"]
         PROV["Provisioning<br/>(stage, commit, lock)"]
+        GRD["Pairing guard"]
         NVS[("NVS<br/>app_cfg")]
         WIFI["Wi-Fi station<br/>WPA3 or WPA2"]
         SNTP["SNTP"]
         HTTP["HTTPS client"]
         WRK["Worker task<br/>(tick every 2 s)"]
-        BTN["BOOT button<br/>(GPIO9, 10 s hold)"]
-        BLE --> PROV
+        HMI["HMI task<br/>(BOOT button, indicator)"]
+        BLE --> PROF
+        PROF --> PROV
+        BLE --> GRD
         PROV --> NVS
         PROV --> WIFI
         WRK --> HTTP
         SNTP --> HTTP
-        BTN -- "factory reset" --> NVS
+        HMI -- "factory reset" --> NVS
     end
     WIFI -- "WPA3 or WPA2 (committed)" --> AP["Access point"]
     HTTP -- "HTTPS, TLS 1.2/1.3<br/>cert validation" --> Collector["Telemetry collector<br/>(CNSA TLS policy)"]
@@ -37,7 +42,8 @@ stateDiagram-v2
     [*] --> Locked: boot, marker and valid values
     [*] --> Faulted: boot, marker but invalid values
     Unprovisioned --> Unprovisioned: stage SSID / passphrase / mode / URL (RAM only)
-    Unprovisioned --> Locked: commit (validate all, persist, marker last)
+    Unprovisioned --> Unprovisioned: connection starts or ends (staged values discarded)
+    Unprovisioned --> Locked: commit (validate all, persist, read back, marker last)
     Unprovisioned --> Unprovisioned: commit fails (incomplete, invalid, flash error)
     Locked --> Locked: any write or commit is rejected
     Faulted --> Faulted: any write or commit is rejected
@@ -46,21 +52,28 @@ stateDiagram-v2
 ```
 
 Rules enforced by `Provisioning` (library crate, unit tested):
-- Values are **staged in RAM**; nothing is stored and nothing reaches Wi-Fi before the commit.
-- `commit` validates the whole set, calls the persist function, and only then locks (a flash failure leaves the
-  device unprovisioned and retryable).
-- NVS keys are written in a fixed order with the marker `prov_done` last, so a power loss mid-commit leaves the
-  device unprovisioned instead of half configured.
+- Values are **staged in RAM** and are discarded whenever a BLE connection starts or ends; nothing is stored and
+  nothing reaches Wi-Fi before the commit.
+- `commit` validates the whole set, calls the persist function, and only then locks. The persist function writes the
+  NVS keys with the marker `prov_done` last, **reads them back and compares**, and removes the marker on a mismatch.
 - A reboot reads the marker back: provisioned devices stay locked. Reboot alone never unlocks.
-- Only a physical factory reset (long BOOT hold) erases the NVS partition (configuration and BLE bonds).
+- Only a physical factory reset erases the NVS partition and wipes the in-memory state.
 
 ## Code structure
 
 | Layer | Files | Rule |
 |-------|-------|------|
-| Pure logic (library) | `src/lib.rs`, `config.rs`, `contract.rs`, `status.rs`, `telemetry.rs`, `reset.rs` | No ESP-IDF types, `#![forbid(unsafe_code)]`, no logging, fully unit tested on the host. |
-| Firmware wiring (binary) | `src/main.rs`, `src/firmware.rs` | Only compiled for `target_os = "espidf"`; calls the library for every decision; `unsafe` only for `esp_random` and the NVS erase, each with a `SAFETY:` comment (CI checks). |
+| Pure logic (library) | `src/lib.rs`, `config.rs`, `contract.rs`, `gatt.rs`, `guard.rs`, `status.rs`, `telemetry.rs`, `reset.rs` | No ESP-IDF types, `#![forbid(unsafe_code)]`, no logging, fully unit tested on the host. |
+| BLE adapters (binary) | `src/ble_common.rs`, `ble_wrapper.rs`, `ble_idf.rs` | Register `Characteristic::ALL`, forward every event to `BleContext`; no rules of their own. Exactly one adapter is compiled in. |
+| Firmware wiring (binary) | `src/main.rs`, `firmware.rs`, `storage.rs`, `platform.rs` | Only compiled for `target_os = "espidf"`; call the library for every decision. `unsafe` only in `platform.rs` and `ble_idf.rs`, each block with a `SAFETY:` comment (CI checks). |
 | Verification | `tests/` | Integration-style unit tests against the library's public API. |
+
+### The BLE layer
+
+`gatt.rs` holds the characteristic list, the access rules (only `status` is readable; everything else is write-only),
+the link-security check and the mapping from every rejection to an ATT error code. `ble_common.rs` turns radio events
+into calls on it (`BleContext::write`, `connected`, `disconnected`). The adapters are thin, so replacing the BLE
+library means replacing one file. Details, evidence and the cut-over procedure: [BLE-LAYER.md](BLE-LAYER.md).
 
 ## Platform
 
@@ -83,56 +96,74 @@ sequenceDiagram
     participant N as NVS
     participant S as Collector
     D->>D: boot, load NVS (marker decides the state)
-    D->>D: random passkey -> UART console
-    C->>D: pair (passkey)
+    D->>D: passkey -> UART console
+    C->>D: connect, pair (passkey)
     C->>D: write SSID / passphrase / mode / URL (staged, RAM only)
+    D-->>C: status unprovisioned:ready
     C->>D: write "commit"
     D->>D: validate all fields together
-    D->>N: persist (marker last)
-    D->>D: lock, stop BLE advertising
-    loop every 5 s (10 x 500 ms)
-        D->>D: start Wi-Fi once (WPA3 or WPA2 threshold), supervise, publish status
+    D->>N: persist (marker last), read back, compare
+    D->>D: lock, stop advertising, end the connection
+    loop every 500 ms
+        D->>D: advertising decision, status, Wi-Fi stop if wiped
+    end
+    loop every 5 s
+        D->>D: start Wi-Fi once, reconnect with back-off
         alt connected, time synced
             D->>S: POST {"device","tick"} over HTTPS
             S-->>D: 2xx
         end
     end
-    Note over D: BOOT held 10 s: erase NVS, wait for release, restart as unprovisioned
+    Note over D: HMI task, every 100 ms: BOOT held 10 s -> erase NVS, wipe RAM, wait for release, restart
 ```
 
 ### Concurrency
 
-- **Main task** (stack 8 KiB via `CONFIG_ESP_MAIN_TASK_STACK_SIZE`): GPIO4 toggle and button sampling every 500 ms;
-  service cycle every 5 s.
+- **Main task** (stack 8 KiB via `CONFIG_ESP_MAIN_TASK_STACK_SIZE`): advertising decision, status publication and
+  wipe handling every 500 ms; Wi-Fi supervision and telemetry every 5 s.
+- **HMI task** (`hmi`, 4 KiB stack): every 100 ms reads the BOOT button, runs the hold timer, drives the indicator
+  and executes the factory reset. It does not wait for the main loop, which can be blocked by a Wi-Fi connect or a
+  10 s POST timeout.
 - **Worker thread** (`freertos_worker`, 8 KiB stack): increments a tick every 2 s and sends it over a bounded queue
   (depth 8, drops when full).
-- **NimBLE host task**: runs the write callbacks, which take the shared `Mutex<Provisioning>`, stage or commit, and
-  return. The commit callback performs the NVS write before it answers the client. A poisoned mutex is recovered
-  rather than panicking.
+- **NimBLE host task**: runs the radio callbacks, which take the shared `Mutex<Provisioning>`, stage or commit, and
+  return. The commit callback performs the NVS write before it answers the client. The factory reset takes the same
+  lock. A poisoned mutex is recovered rather than panicking.
 
 ### Failure handling
 
 | Condition | Behaviour |
 |-----------|-----------|
-| Invalid, oversized or late BLE write | ATT write rejected, state unchanged, one warning logged (no value). |
+| Invalid, oversized or late BLE write | ATT write rejected with a code that says why, state unchanged, one warning logged (no value). |
+| Write on a weak link | Rejected with ATT 5 or 15 before anything else is looked at. |
+| Repeated failed pairing | Advertising stops for a doubling lock-out; the passkey is rotated. |
 | Commit with a missing or inconsistent field | Rejected; staged values kept; client corrects and commits again. |
-| NVS write fails during commit | Commit rejected, device stays unprovisioned, client may retry. |
+| NVS write fails or the read-back differs | Commit rejected (ATT 142), marker removed, device stays unprovisioned, client may retry. |
 | Marker present but stored values invalid | Status `fault`; no writes; factory reset required. |
-| Wi-Fi start or connection failure | Logged (start failure once); status `disconnected`; retry on the next cycle. |
+| Wi-Fi start failure | Logged once; retried each service cycle. |
+| Wi-Fi connection failure | Exponential back-off 5 s to 5 min; status stays `connecting:<ssid>`. |
 | Telemetry failure or non-2xx | Warning logged; next tick is tried on the next cycle. |
-| Factory reset: erase fails | Logged; the device keeps running and the button must be held again. |
+| Factory reset: erase fails | Logged; nothing is changed; the button must be held again. |
 | Panic or watchdog | Print and reboot (`CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT`). |
 
 ## Design decisions
 
 | Decision | Reason |
 |----------|--------|
-| Stage in RAM, then one atomic commit that locks | The three values arrive in separate BLE writes; a lock-on-first-write would make a typo permanent, and persisting each write would allow a half-configured device. |
+| Stage in RAM, then one atomic commit that locks | The values arrive in separate BLE writes; a lock-on-first-write would make a typo permanent, and persisting each write would allow a half-configured device. |
+| Staged values die with the connection | A commit must act only on what the committing client wrote (STPA UCA-2.7). |
 | Lock is a persisted marker, not a RAM flag | A reboot must not reopen provisioning. |
-| Physical factory reset (10 s BOOT hold while running) | "Changes require a reset" needs an action only someone at the device can take. Holding BOOT *during* reset selects the ROM download mode instead, so the gesture is while running and the firmware waits for release before restarting. |
+| Read back before locking | A flash write that reports success is not proof (STPA LS-5). |
+| Physical factory reset (10 s BOOT hold while running), sampled by its own task | "Changes require a reset" needs an action only someone at the device can take, and it must work when the main loop is busy (STPA LS-3). |
+| Reset takes the commit lock and wipes RAM | No race between the two, and no old credentials in use after a reset (STPA LS-4). |
+| No bonding, no persisted BLE keys | Nothing may outlive the passkey. |
+| Pairing lock-out in the application | Bounds passkey guessing without relying on stack behaviour that was not verified (STPA LS-1). |
+| One BLE connection at a time | Staging and commit cannot interleave between two clients. |
+| BLE rules in a tested profile, adapters thin | The BLE library can be replaced without re-deriving the rules (STPA UCA-5.5). |
 | WPA3 by default, WPA2 only by explicit choice, threshold = the chosen mode | Prevents silent downgrade; keeps compatibility possible. Neither is CNSA; see CNSA-ALIGNMENT. |
-| BLE advertising only while unprovisioned; configuration characteristics write-only | Smallest possible exposure window and no read-back of the target or credentials. |
+| BLE advertising only while unprovisioned and not locked out; configuration characteristics write-only | Smallest possible exposure window and no read-back of the target or credentials. |
 | Wi-Fi driver not given the NVS partition | Avoids a second plaintext copy of the passphrase written by the driver (the effect on RF calibration storage was not verified). |
+| GPIO through the ESP-IDF C API, indicator on GPIO10 | `PinDriver::input` differs between `esp-idf-hal` releases; GPIO4 is listed as a strapping pin. |
 | No build-time Wi-Fi credentials | Credentials in a firmware image end up in CI artifacts and release downloads. |
 | HTTPS-only by default, `insecure-lab` feature for the lab | Makes the safe path the default and the unsafe path an explicit, visible build choice. |
 | SNTP before TLS | Certificate validity cannot be enforced without a clock. |
