@@ -4,19 +4,25 @@
 //! this test is an independent, dependency-free guard that runs with `cargo test`.
 
 use esp32c6_freertos_demo::contract::{
-    ADVERTISED_NAME, ATT_APP_BAD_COMMAND, ATT_APP_CONTROL_CHARACTER, ATT_APP_INCOMPLETE,
-    ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8, ATT_APP_PASSPHRASE_CHARACTERS,
-    ATT_APP_PASSPHRASE_LENGTH, ATT_APP_PERSIST_FAILED, ATT_APP_SSID_TOO_LONG,
+    ADVERTISED_NAME, ATT_APP_BAD_COMMAND, ATT_APP_CERT_NOT_P384, ATT_APP_CERT_SIGNATURE,
+    ATT_APP_CHAIN_INVALID, ATT_APP_CHAIN_ORDER, ATT_APP_CHAIN_TOO_LARGE, ATT_APP_CHAIN_TOO_SHORT,
+    ATT_APP_CONTROL_CHARACTER, ATT_APP_CREDENTIAL_MIX, ATT_APP_IDENTITY_INVALID,
+    ATT_APP_INCOMPLETE, ATT_APP_KEY_INVALID, ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION,
+    ATT_APP_KEY_TOO_LARGE, ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8, ATT_APP_PASSPHRASE_CHARACTERS,
+    ATT_APP_PASSPHRASE_LENGTH, ATT_APP_PEM_FORMAT, ATT_APP_PERSIST_FAILED, ATT_APP_SSID_TOO_LONG,
     ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS, ATT_APP_URL_INVALID_CHARACTER,
     ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG, ATT_APP_WPA3_PASSPHRASE,
     ATT_INSUFFICIENT_AUTHENTICATION, ATT_INSUFFICIENT_ENCRYPTION, ATT_INVALID_VALUE_LENGTH,
     ATT_UNLIKELY_ERROR, ATT_WRITE_NOT_PERMITTED, BLE_CONTRACT_VERSION, COMMIT_COMMAND, DEVICE_ID,
     INDICATOR_FAULT_MS, INDICATOR_GPIO, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS,
-    KEY_PROV_DONE, KEY_TELEMETRY_URL, KEY_WIFI_MODE, KEY_WIFI_PASS, KEY_WIFI_SSID,
-    MAX_BLE_CONNECTIONS, MAX_PAIRING_FAILURES, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES,
-    MAX_WRITE_BYTES, MIN_PASSPHRASE_BYTES, MODE_WPA2, MODE_WPA3, NVS_NAMESPACE,
-    PAIRING_LOCKOUT_BASE_MS, PAIRING_LOCKOUT_MAX_MS, PROV_SERVICE_UUID, PSK_HEX_BYTES,
-    RESET_BUTTON_GPIO, RESET_HOLD_MS, TELEMETRY_CONTRACT_VERSION,
+    KEY_ENT_CHAIN, KEY_ENT_KEY, KEY_ENT_KEY_PASS, KEY_PROV_DONE, KEY_TELEMETRY_URL,
+    KEY_WIFI_IDENTITY, KEY_WIFI_MODE, KEY_WIFI_PASS, KEY_WIFI_SSID, MAX_BLE_CONNECTIONS,
+    MAX_ENT_CERTIFICATES, MAX_ENT_CHAIN_BYTES, MAX_ENT_KEY_BYTES, MAX_IDENTITY_BYTES,
+    MAX_KEY_PASSPHRASE_BYTES, MAX_PAIRING_FAILURES, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES,
+    MAX_URL_BYTES, MAX_WRITE_BYTES, MIN_ENT_CERTIFICATES, MIN_KEY_PASSPHRASE_BYTES,
+    MIN_PASSPHRASE_BYTES, MIN_PBKDF2_ITERATIONS, MODE_WPA2, MODE_WPA2_ENTERPRISE, MODE_WPA3,
+    MODE_WPA3_ENTERPRISE, NVS_NAMESPACE, PAIRING_LOCKOUT_BASE_MS, PAIRING_LOCKOUT_MAX_MS,
+    PROV_SERVICE_UUID, PSK_HEX_BYTES, RESET_BUTTON_GPIO, RESET_HOLD_MS, TELEMETRY_CONTRACT_VERSION,
 };
 use esp32c6_freertos_demo::gatt::Characteristic;
 
@@ -37,10 +43,16 @@ fn req_con_001_ble_contract_lists_every_identifier() {
         KEY_WIFI_PASS,
         KEY_WIFI_MODE,
         KEY_TELEMETRY_URL,
+        KEY_WIFI_IDENTITY,
+        KEY_ENT_CHAIN,
+        KEY_ENT_KEY,
+        KEY_ENT_KEY_PASS,
         KEY_PROV_DONE,
         PROV_SERVICE_UUID,
         MODE_WPA3,
         MODE_WPA2,
+        MODE_WPA3_ENTERPRISE,
+        MODE_WPA2_ENTERPRISE,
         COMMIT_COMMAND,
     ] {
         assert!(BLE_CONTRACT.contains(&quoted(value)), "missing {value}");
@@ -109,7 +121,7 @@ fn req_con_001_indicator_matches() {
 
 #[test]
 fn req_con_001_att_error_codes_match() {
-    let codes: [(&str, u8); 20] = [
+    let codes: [(&str, u8); 33] = [
         ("writeNotPermitted", ATT_WRITE_NOT_PERMITTED),
         (
             "insufficientAuthentication",
@@ -133,6 +145,19 @@ fn req_con_001_att_error_codes_match() {
         ("incomplete", ATT_APP_INCOMPLETE),
         ("badCommand", ATT_APP_BAD_COMMAND),
         ("persistFailed", ATT_APP_PERSIST_FAILED),
+        ("identityInvalid", ATT_APP_IDENTITY_INVALID),
+        ("pemFormat", ATT_APP_PEM_FORMAT),
+        ("chainTooLarge", ATT_APP_CHAIN_TOO_LARGE),
+        ("keyTooLarge", ATT_APP_KEY_TOO_LARGE),
+        ("chainTooShort", ATT_APP_CHAIN_TOO_SHORT),
+        ("chainInvalid", ATT_APP_CHAIN_INVALID),
+        ("chainOrder", ATT_APP_CHAIN_ORDER),
+        ("certNotP384", ATT_APP_CERT_NOT_P384),
+        ("certSignature", ATT_APP_CERT_SIGNATURE),
+        ("keyInvalid", ATT_APP_KEY_INVALID),
+        ("keyProtection", ATT_APP_KEY_PROTECTION),
+        ("keyPassphrase", ATT_APP_KEY_PASSPHRASE),
+        ("credentialMix", ATT_APP_CREDENTIAL_MIX),
     ];
     for (name, value) in codes {
         assert!(
@@ -165,4 +190,39 @@ fn req_hmi_002_indicator_pin_is_not_a_strapping_jtag_usb_or_flash_pin() {
     // The BOOT button is deliberately GPIO9: pressed = low, and it is the factory-reset gesture.
     assert_eq!(RESET_BUTTON_GPIO, 9);
     assert_ne!(INDICATOR_GPIO, RESET_BUTTON_GPIO);
+}
+
+#[test]
+fn req_con_001_enterprise_limits_match() {
+    let limits: [(&str, usize); 7] = [
+        ("identityMaxBytes", MAX_IDENTITY_BYTES),
+        ("enterpriseChainMaxBytes", MAX_ENT_CHAIN_BYTES),
+        ("enterpriseKeyMaxBytes", MAX_ENT_KEY_BYTES),
+        ("enterpriseMaxCertificates", MAX_ENT_CERTIFICATES),
+        ("enterpriseMinCertificates", MIN_ENT_CERTIFICATES),
+        ("keyPassphraseMinBytes", MIN_KEY_PASSPHRASE_BYTES),
+        ("keyPassphraseMaxBytes", MAX_KEY_PASSPHRASE_BYTES),
+    ];
+    for (name, value) in limits {
+        assert!(
+            BLE_CONTRACT.contains(&format!("\"{name}\": {value}")),
+            "limit {name} != {value}"
+        );
+    }
+    assert!(BLE_CONTRACT.contains(&format!("\"pbkdf2MinIterations\": {MIN_PBKDF2_ITERATIONS}")));
+}
+
+#[test]
+fn req_con_001_enterprise_algorithms_are_declared() {
+    for needle in [
+        "\"eapMethod\": \"EAP-TLS\"",
+        "secp384r1",
+        "ecdsa-with-SHA384",
+        "ENCRYPTED PRIVATE KEY",
+        "PBKDF2",
+        "AES-256-CBC",
+        "WPA3-Enterprise 192-bit",
+    ] {
+        assert!(BLE_CONTRACT.contains(needle), "missing {needle}");
+    }
 }

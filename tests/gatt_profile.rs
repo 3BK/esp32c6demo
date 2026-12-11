@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{HTTPS_URL, SECURE, SSID, locked, passphrase, stage_all};
+use common::{
+    HTTPS_URL, IDENTITY, SECURE, SSID, chunks, locked, passphrase, pki, stage_all,
+};
 use esp32c6_freertos_demo::config::{ConfigError, Provisioning, ProvisioningState};
 use esp32c6_freertos_demo::contract::{
     ATT_APP_BAD_COMMAND, ATT_APP_INCOMPLETE, ATT_APP_PERSIST_FAILED,
@@ -36,7 +38,7 @@ fn rejected(att: u8, reason: RejectReason) -> WriteOutcome {
 
 #[test]
 fn req_gatt_001_only_the_status_characteristic_is_readable() {
-    assert_eq!(Characteristic::ALL.len(), 6);
+    assert_eq!(Characteristic::ALL.len(), 10);
     for characteristic in Characteristic::ALL {
         let is_status = characteristic == Characteristic::Status;
         assert_eq!(
@@ -273,6 +275,19 @@ fn req_gatt_002_att_codes_for_config_errors_are_distinct_and_in_range() {
         ConfigError::Incomplete,
         ConfigError::Locked,
         ConfigError::Faulted,
+        ConfigError::IdentityInvalid,
+        ConfigError::PemFormat,
+        ConfigError::ChainTooLarge,
+        ConfigError::KeyTooLarge,
+        ConfigError::ChainTooShort,
+        ConfigError::ChainInvalid,
+        ConfigError::ChainOrder,
+        ConfigError::CertNotP384,
+        ConfigError::CertSignature,
+        ConfigError::KeyInvalid,
+        ConfigError::KeyProtection,
+        ConfigError::KeyPassphrase,
+        ConfigError::CredentialMix,
     ];
     let mut application_codes = Vec::new();
     for error in errors {
@@ -385,6 +400,128 @@ fn req_gatt_002_a_locked_or_faulted_device_refuses_every_write() {
     }
     assert_eq!(locked_device.state(), ProvisioningState::Locked);
     assert_eq!(faulted_device.state(), ProvisioningState::Faulted);
+}
+
+#[test]
+fn req_gatt_002_enterprise_credentials_go_through_the_profile_in_chunks() {
+    let mut provisioning = Provisioning::new();
+    let staged = WriteOutcome::Staged { changed: true };
+    assert_eq!(write(&mut provisioning, Characteristic::Ssid, SSID.as_bytes()), staged);
+    assert_eq!(write(&mut provisioning, Characteristic::Mode, b"wpa3-enterprise"), staged);
+    assert_eq!(
+        write(&mut provisioning, Characteristic::Identity, IDENTITY.as_bytes()),
+        staged
+    );
+    for chunk in chunks(&pki::chain_good(), 180) {
+        assert_eq!(
+            write(&mut provisioning, Characteristic::EnterpriseChain, chunk.as_bytes()),
+            staged
+        );
+    }
+    for chunk in chunks(&pki::key_good(), 180) {
+        assert_eq!(
+            write(&mut provisioning, Characteristic::EnterpriseKey, chunk.as_bytes()),
+            staged
+        );
+    }
+    assert_eq!(
+        write(
+            &mut provisioning,
+            Characteristic::EnterpriseKeyPassphrase,
+            pki::PASSPHRASE.as_bytes()
+        ),
+        staged
+    );
+    assert_eq!(
+        write(&mut provisioning, Characteristic::TelemetryUrl, HTTPS_URL.as_bytes()),
+        staged
+    );
+    assert_eq!(
+        write(&mut provisioning, Characteristic::Commit, b"commit"),
+        WriteOutcome::Committed
+    );
+    assert_eq!(provisioning.state(), ProvisioningState::Locked);
+}
+
+#[test]
+fn req_gatt_002_enterprise_problems_become_distinct_att_codes() {
+    let oversized = vec![b'A'; MAX_WRITE_BYTES + 1];
+    let cases: [(Characteristic, Vec<u8>, ConfigError, u8); 4] = [
+        (
+            Characteristic::Identity,
+            b"has space".to_vec(),
+            ConfigError::IdentityInvalid,
+            143,
+        ),
+        (
+            Characteristic::EnterpriseChain,
+            "caf\u{e9}".as_bytes().to_vec(),
+            ConfigError::PemFormat,
+            144,
+        ),
+        (
+            Characteristic::EnterpriseKeyPassphrase,
+            b"short".to_vec(),
+            ConfigError::KeyPassphrase,
+            154,
+        ),
+        (
+            Characteristic::EnterpriseKey,
+            oversized,
+            ConfigError::PayloadTooLarge,
+            ATT_INVALID_VALUE_LENGTH,
+        ),
+    ];
+    for (characteristic, data, error, code) in cases {
+        let mut provisioning = Provisioning::new();
+        let before = provisioning.clone();
+        assert_eq!(
+            write(&mut provisioning, characteristic, &data),
+            rejected(code, RejectReason::Config(error)),
+            "{characteristic:?}"
+        );
+        assert_eq!(provisioning, before);
+    }
+}
+
+#[test]
+fn req_gatt_002_a_commit_with_bad_credentials_names_the_problem() {
+    let mut provisioning = Provisioning::new();
+    assert_eq!(write(&mut provisioning, Characteristic::Ssid, SSID.as_bytes()), WriteOutcome::Staged { changed: true });
+    let _ = write(&mut provisioning, Characteristic::Mode, b"wpa3-enterprise");
+    let _ = write(&mut provisioning, Characteristic::Identity, IDENTITY.as_bytes());
+    for chunk in chunks(&[pki::P256_LEAF, pki::P256_ROOT].concat(), 180) {
+        let _ = write(&mut provisioning, Characteristic::EnterpriseChain, chunk.as_bytes());
+    }
+    for chunk in chunks(&pki::key_good(), 180) {
+        let _ = write(&mut provisioning, Characteristic::EnterpriseKey, chunk.as_bytes());
+    }
+    let _ = write(
+        &mut provisioning,
+        Characteristic::EnterpriseKeyPassphrase,
+        pki::PASSPHRASE.as_bytes(),
+    );
+    let _ = write(&mut provisioning, Characteristic::TelemetryUrl, HTTPS_URL.as_bytes());
+    assert_eq!(
+        write(&mut provisioning, Characteristic::Commit, b"commit"),
+        rejected(150, RejectReason::Config(ConfigError::CertNotP384))
+    );
+    assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
+}
+
+#[test]
+fn req_gatt_001_the_enterprise_characteristics_are_write_only() {
+    for characteristic in [
+        Characteristic::Identity,
+        Characteristic::EnterpriseChain,
+        Characteristic::EnterpriseKey,
+        Characteristic::EnterpriseKeyPassphrase,
+    ] {
+        assert!(characteristic.is_writable(), "{characteristic:?}");
+        assert!(!characteristic.is_readable(), "{characteristic:?}");
+        assert!(!characteristic.can_notify(), "{characteristic:?}");
+        assert!(characteristic.config_field().is_some(), "{characteristic:?}");
+    }
 }
 
 // --- UUID parsing for adapters that need the stack's byte order (REQ-GATT-003) ----------------------------

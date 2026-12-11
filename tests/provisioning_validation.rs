@@ -104,9 +104,46 @@ fn req_prov_007_mode_parsing_is_case_insensitive_and_trimmed() {
     assert_eq!(WifiMode::parse("wpa3"), Some(WifiMode::Wpa3));
     assert_eq!(WifiMode::parse(" WPA3\r\n"), Some(WifiMode::Wpa3));
     assert_eq!(WifiMode::parse("Wpa2"), Some(WifiMode::Wpa2));
-    for bad in ["", "wpa", "wpa2-wpa3", "wpa3-enterprise", "open", "none", "wep"] {
+    for bad in [
+        "",
+        "wpa",
+        "wpa2-wpa3",
+        "wpa3-enterprise-128",
+        "wpa3-ent",
+        "enterprise",
+        "wpa-enterprise",
+        "open",
+        "none",
+        "wep",
+    ] {
         assert_eq!(WifiMode::parse(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn req_prov_013_enterprise_modes_are_parsed_and_spelled_in_the_contract_form() {
+    assert_eq!(
+        WifiMode::parse("wpa2-enterprise"),
+        Some(WifiMode::Wpa2Enterprise)
+    );
+    assert_eq!(
+        WifiMode::parse(" WPA3-ENTERPRISE\r\n"),
+        Some(WifiMode::Wpa3Enterprise)
+    );
+    assert_eq!(WifiMode::Wpa2Enterprise.as_str(), "wpa2-enterprise");
+    assert_eq!(WifiMode::Wpa3Enterprise.as_str(), "wpa3-enterprise");
+    for mode in [
+        WifiMode::Wpa3,
+        WifiMode::Wpa2,
+        WifiMode::Wpa2Enterprise,
+        WifiMode::Wpa3Enterprise,
+    ] {
+        assert_eq!(WifiMode::parse(mode.as_str()), Some(mode));
+    }
+    assert!(WifiMode::Wpa2Enterprise.is_enterprise());
+    assert!(WifiMode::Wpa3Enterprise.is_enterprise());
+    assert!(!WifiMode::Wpa3.is_enterprise());
+    assert!(!WifiMode::Wpa2.is_enterprise());
 }
 
 #[test]

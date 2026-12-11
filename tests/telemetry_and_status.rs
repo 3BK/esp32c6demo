@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all};
+use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all, stage_text};
 use esp32c6_freertos_demo::config::{ConfigField, Provisioning, ProvisioningState, WifiMode};
 use esp32c6_freertos_demo::contract::{
     DEVICE_ID, INDICATOR_FAULT_MS, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS,
@@ -89,6 +89,46 @@ fn req_sta_001_locked_and_faulted_status() {
 }
 
 #[test]
+fn req_sta_001_an_enterprise_mode_reports_its_own_missing_fields() {
+    let mut provisioning = Provisioning::new();
+    stage_text(&mut provisioning, ConfigField::Mode, "wpa3-enterprise");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "unprovisioned:missing:ssid,identity,chain,key,keypass,url"
+    );
+    stage_text(&mut provisioning, ConfigField::Ssid, SSID);
+    stage_text(&mut provisioning, ConfigField::Identity, "device-0001@example.test");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "unprovisioned:missing:chain,key,keypass,url"
+    );
+}
+
+#[test]
+fn req_sta_001_mixed_credentials_are_reported_as_such() {
+    let mut provisioning = Provisioning::new();
+    stage_all(&mut provisioning);
+    stage_text(&mut provisioning, ConfigField::Identity, "device-0001@example.test");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "unprovisioned:invalid:credential-mix"
+    );
+}
+
+#[test]
+fn req_sta_001_a_locked_enterprise_device_reports_wifi_state_only() {
+    let provisioning = common::locked_enterprise("wpa2-enterprise");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "connecting:lab-ap"
+    );
+    assert_eq!(
+        format_status(&provisioning, true, Some("192.0.2.42")),
+        "connected:192.0.2.42"
+    );
+}
+
+#[test]
 fn req_hmi_001_indicator_half_periods_follow_the_state() {
     assert_eq!(
         indicator_half_period_ms(ProvisioningState::Unprovisioned),
@@ -138,6 +178,28 @@ fn req_sec_002_security_selection_follows_the_mode() {
         select_security(WifiMode::Wpa2, &passphrase(12)),
         Some(WifiSecurity::Wpa2Personal)
     );
+}
+
+#[test]
+fn req_sec_002_enterprise_modes_select_enterprise_security_without_a_passphrase() {
+    assert_eq!(
+        select_security(WifiMode::Wpa2Enterprise, ""),
+        Some(WifiSecurity::Wpa2Enterprise)
+    );
+    assert_eq!(
+        select_security(WifiMode::Wpa3Enterprise, ""),
+        Some(WifiSecurity::Wpa3Enterprise192)
+    );
+    // A stray passphrase never turns an enterprise mode into a personal one.
+    assert_eq!(
+        select_security(WifiMode::Wpa3Enterprise, &passphrase(12)),
+        Some(WifiSecurity::Wpa3Enterprise192)
+    );
+    assert!(WifiSecurity::Wpa2Enterprise.is_enterprise());
+    assert!(WifiSecurity::Wpa3Enterprise192.is_enterprise());
+    assert!(!WifiSecurity::Wpa3Personal.is_enterprise());
+    assert!(!WifiSecurity::Wpa2Personal.is_enterprise());
+    assert!(!WifiSecurity::Open.is_enterprise());
 }
 
 #[test]
