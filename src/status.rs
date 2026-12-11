@@ -33,7 +33,9 @@ pub fn format_status(provisioning: &Provisioning, connected: bool, ip: Option<&s
     match provisioning.state() {
         ProvisioningState::Faulted => "fault".to_string(),
         ProvisioningState::Locked => {
-            let ssid = provisioning.config().map_or("", |config| config.ssid.as_str());
+            let ssid = provisioning
+                .config()
+                .map_or("", |config| config.ssid.as_str());
             format_wifi_status(connected, ssid, ip)
         }
         ProvisioningState::Unprovisioned => match provisioning.readiness() {
