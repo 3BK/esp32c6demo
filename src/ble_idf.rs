@@ -11,20 +11,20 @@
 #![allow(unsafe_code)]
 
 use core::ffi::{c_int, c_void};
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::ffi::CString;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use esp_idf_svc::sys;
 
 use esp32c6_freertos_demo::contract::{
     ADVERTISED_NAME, ATT_INVALID_VALUE_LENGTH, ATT_UNLIKELY_ERROR, MAX_WRITE_BYTES,
     MIN_LINK_KEY_BYTES, PROV_SERVICE_UUID,
 };
-use esp32c6_freertos_demo::gatt::{parse_uuid128_le, Characteristic, LinkSecurity};
+use esp32c6_freertos_demo::gatt::{Characteristic, LinkSecurity, parse_uuid128_le};
 
-use crate::ble_common::{announce_passkey, BleContext, BleTransport};
+use crate::ble_common::{BleContext, BleTransport, announce_passkey};
 use crate::platform;
 
 /// `BLE_HS_CONN_HANDLE_NONE`.
@@ -182,11 +182,7 @@ unsafe extern "C" fn access_cb(
         let rc = unsafe {
             sys::os_mbuf_append(ctxt.om, text.as_ptr().cast::<c_void>(), text.len() as u16)
         };
-        if rc == 0 {
-            0
-        } else {
-            unlikely
-        }
+        if rc == 0 { 0 } else { unlikely }
     } else {
         unlikely
     }
@@ -222,7 +218,10 @@ unsafe extern "C" fn gap_event(event: *mut sys::ble_gap_event, _arg: *mut c_void
         let change = unsafe { &event.__bindgen_anon_1.enc_change };
         let secure = change.status == 0 && link_security(change.conn_handle).is_secure();
         SECURE_SEEN.store(secure, Ordering::Release);
-        log::info!("BLE link encryption changed (status {}, secure: {secure})", change.status);
+        log::info!(
+            "BLE link encryption changed (status {}, secure: {secure})",
+            change.status
+        );
     } else if kind == sys::BLE_GAP_EVENT_PASSKEY_ACTION {
         // SAFETY: for this event type the `passkey` member of the event union is the active one.
         let request = unsafe { &event.__bindgen_anon_1.passkey };
@@ -363,8 +362,14 @@ impl IdfBle {
         unsafe {
             sys::ble_svc_gap_init();
             sys::ble_svc_gatt_init();
-            check_rc(sys::ble_gatts_count_cfg(table.as_ptr()), "ble_gatts_count_cfg")?;
-            check_rc(sys::ble_gatts_add_svcs(table.as_ptr()), "ble_gatts_add_svcs")?;
+            check_rc(
+                sys::ble_gatts_count_cfg(table.as_ptr()),
+                "ble_gatts_count_cfg",
+            )?;
+            check_rc(
+                sys::ble_gatts_add_svcs(table.as_ptr()),
+                "ble_gatts_add_svcs",
+            )?;
             check_rc(
                 sys::ble_svc_gap_device_name_set(name.as_ptr()),
                 "ble_svc_gap_device_name_set",
@@ -372,7 +377,9 @@ impl IdfBle {
             sys::ble_store_config_init();
             sys::nimble_port_freertos_init(Some(host_task));
         }
-        log::info!("BLE service registered (raw NimBLE adapter); advertising is controlled by the main loop");
+        log::info!(
+            "BLE service registered (raw NimBLE adapter); advertising is controlled by the main loop"
+        );
         Ok(Self)
     }
 }
