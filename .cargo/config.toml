@@ -1,10 +1,24 @@
+# Cargo configuration for the ESP32-C6 (RISC-V, ESP-IDF) firmware.
+# Modelled on the esp-rs/esp-idf-template; see docs/BUILD-AND-TEST.md.
+#
+# Host-side unit tests override the default target:
+#   cargo test --target x86_64-unknown-linux-gnu --lib --tests
+
 [build]
 target = "riscv32imac-esp-espidf"
 
-[target.riscv32imac-esp-espidf]
+[target.'cfg(target_os = "espidf")']
+# ldproxy forwards the ESP-IDF link line produced by esp-idf-sys/embuild.
+# Install once with: cargo install ldproxy --locked
+linker = "ldproxy"
 runner = "espflash flash --monitor"
-rustflags = ["-C", "default-linker-libraries"]
-linker = "riscv32-esp-elf-gcc"
+rustflags = ["--cfg", "espidf_time64"]
+
+# Tier-3 target: the standard library is built from source (needs rust-src).
+[unstable]
+build-std = ["std", "panic_abort"]
 
 [env]
 MCU = "esp32c6"
+# Pinned for reproducible builds; keep in sync with docs/BUILD-AND-TEST.md.
+ESP_IDF_VERSION = "v5.5.5"
