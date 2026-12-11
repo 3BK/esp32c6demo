@@ -1,10 +1,12 @@
 //! NVS persistence of the provisioning data. The pure decisions (what a stored value means, what
 //! counts as a match) live in the library crate; this file only moves strings to and from flash.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use esp_idf_svc::nvs::{EspNvs, EspNvsPartition, NvsDefault};
 
-use esp32c6_freertos_demo::config::{stored_matches, DeviceConfig, Provisioning, ProvisioningState};
+use esp32c6_freertos_demo::config::{
+    DeviceConfig, Provisioning, ProvisioningState, stored_matches,
+};
 use esp32c6_freertos_demo::contract::{
     KEY_PROV_DONE, KEY_TELEMETRY_URL, KEY_WIFI_MODE, KEY_WIFI_PASS, KEY_WIFI_SSID,
     NVS_DONE_BUF_BYTES, NVS_MODE_BUF_BYTES, NVS_NAMESPACE, NVS_PASS_BUF_BYTES, NVS_SSID_BUF_BYTES,
@@ -66,7 +68,9 @@ pub fn load_provisioning(partition: NvsPartition) -> Result<Provisioning> {
             log::info!("Locked configuration loaded: {:?}", provisioning.config());
         }
         ProvisioningState::Faulted => {
-            log::error!("Stored configuration is invalid: no writes accepted; factory reset required");
+            log::error!(
+                "Stored configuration is invalid: no writes accepted; factory reset required"
+            );
         }
     }
     Ok(provisioning)
@@ -98,6 +102,8 @@ pub fn persist_config(partition: &NvsPartition, config: &DeviceConfig) -> Result
         Ok(())
     } else {
         let _ = nvs.remove(KEY_PROV_DONE);
-        Err(anyhow!("read-back after write did not match; commit marker removed"))
+        Err(anyhow!(
+            "read-back after write did not match; commit marker removed"
+        ))
     }
 }
