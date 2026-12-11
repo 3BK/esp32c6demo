@@ -9,3 +9,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # esp32-nimble 0.13.x requires esp-idf-svc ^0.53. Cargo cannot link two esp-idf-sys
+      # versions (same `links` key), so the 0.54 line cannot resolve until esp32-nimble
+      # moves to it. Remove these entries when it does (docs/BUILD-AND-TEST.md).
+      - dependency-name: "esp-idf-svc"
+        versions: [">=0.54.0"]
+      - dependency-name: "esp-idf-hal"
+        versions: [">=0.48.0"]
+      - dependency-name: "esp-idf-sys"
+        versions: [">=0.39.0"]
