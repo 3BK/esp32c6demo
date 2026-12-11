@@ -1,6 +1,7 @@
 name: Build ESP32-C6 Firmware
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       esp_idf_version:
@@ -223,8 +224,10 @@ jobs:
           RUSTC_BOOTSTRAP: "1"
         run: cargo fw --locked
 
-      # Kconfig silently ignores unknown symbols, so confirm that the security-relevant
-      # settings really reached the generated sdkconfig (fail closed).
+      # Kconfig silently ignores unknown symbols, so confirm what really reached the generated
+      # sdkconfig. Three tiers: REQUIRED settings fail the build if absent; FORBIDDEN settings
+      # fail the build if enabled and are reported when the symbol does not exist in this
+      # ESP-IDF (then only the handshake test HAT-5 can show the effect); ADVISORY settings warn.
       - name: Verify the generated sdkconfig applied sdkconfig.defaults
         shell: bash
         run: |
@@ -236,16 +239,34 @@ jobs:
           fi
           echo "Checking $SDK"
           fail=0
-          require() { grep -qxF "$1" "$SDK" || { echo "::error::sdkconfig lacks: $1"; fail=1; }; }
-          advise()  { grep -qxF "$1" "$SDK" || echo "::warning::sdkconfig lacks: $1"; }
+          require()   { grep -qxF "$1" "$SDK" || { echo "::error::sdkconfig lacks required setting: $1"; fail=1; }; }
+          advise()    { grep -qxF "$1" "$SDK" || echo "::warning::sdkconfig lacks: $1"; }
+          forbid() {
+            if grep -qxF "CONFIG_$1=y" "$SDK"; then
+              echo "::error::sdkconfig enables forbidden setting: CONFIG_$1=y"; fail=1
+            elif grep -qxF "# CONFIG_$1 is not set" "$SDK"; then
+              echo "confirmed off: CONFIG_$1"
+            else
+              echo "::notice::CONFIG_$1 does not exist in this ESP-IDF; verify the effect with HAT-5"
+            fi
+          }
           require "CONFIG_BT_NIMBLE_ENABLED=y"
           require "CONFIG_BT_NIMBLE_SM_SC=y"
           require "# CONFIG_BT_NIMBLE_SM_LEGACY is not set"
           require "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y"
           require "CONFIG_LIBC_NEWLIB=y"
+          forbid BT_NIMBLE_SM_LEGACY
+          forbid MBEDTLS_CHACHA20_C
+          forbid MBEDTLS_POLY1305_C
+          forbid MBEDTLS_SSL_PROTO_DTLS
+          forbid MBEDTLS_SSL_RENEGOTIATION
           advise "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y"
           advise "CONFIG_BT_NIMBLE_NVS_PERSIST=y"
           advise "CONFIG_MBEDTLS_HAVE_TIME_DATE=y"
+          advise "CONFIG_MBEDTLS_SSL_PROTO_TLS1_2=y"
+          advise "CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y"
+          advise "CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y"
+          advise "CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y"
           advise "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y"
           exit "$fail"
 
@@ -287,10 +308,12 @@ jobs:
             echo "ldproxy:        ${LDPROXY_VERSION}"
             echo "espflash:       $(espflash --version)"
             echo "features:       default (insecure-lab NOT enabled)"
+            echo "checksums:      SHA384SUMS (CNSA 1.0 hash) and SHA256SUMS (convenience)"
           } > dist/BUILD-INFO.txt
-          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
+          (cd dist && find . -maxdepth 1 -type f ! -name 'SHA*SUMS' -printf '%f\n' | sort | xargs sha384sum > SHA384SUMS)
+          (cd dist && find . -maxdepth 1 -type f ! -name 'SHA*SUMS' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS)
           cat dist/BUILD-INFO.txt
-          cat dist/SHA256SUMS
+          cat dist/SHA384SUMS
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v7
