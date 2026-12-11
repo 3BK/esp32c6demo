@@ -78,7 +78,7 @@ jobs:
 
         uses: dtolnay/rust-toolchain@master
         with:
-         toolchain: nightly-2026-06-01
+         toolchain: nightly-2026-08-28
          components: rust-src
 
       - name: Install espup, espflash, and ESP32-C6 toolchain
@@ -94,7 +94,7 @@ jobs:
           rustc --version
           rustup toolchain list
           env | grep -E 'RUST|ESP|IDF|CARGO' || true
-          cargo +nightly-2026-06-01 build \
+          cargo +nightly-2026-08-28 build \
             -Z build-std=std,panic_abort \
             --target riscv32imac-esp-espidf \
             --release
