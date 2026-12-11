@@ -1,10 +1,10 @@
 [package]
 name = "esp32c6-freertos-demo"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 resolver = "3"
-description = "ESP32-C6 FreeRTOS demo: write-once BLE Wi-Fi provisioning (WPA3 or WPA2) and HTTPS telemetry"
+description = "ESP32-C6 FreeRTOS demo: write-once BLE Wi-Fi provisioning (WPA3/WPA2 personal or enterprise EAP-TLS with P-384 credentials) and HTTPS telemetry"
 publish = false
 
 [features]
@@ -45,5 +45,9 @@ esp-idf-svc = "0.53"
 esp32-nimble = "0.13"
 log = "0.4"
 
+# The build script is compiled for the HOST even when it does nothing there, so the `espidf`
+# feature (which gates `embuild::espidf`) must be enabled explicitly. On the ESP-IDF target the
+# feature is also turned on by esp-idf-sys, which hides the problem; a host `cargo test` does not
+# have esp-idf-sys in the graph and fails with E0433 "cannot find `espidf` in `embuild`".
 [build-dependencies]
-embuild = "0.33"
+embuild = { version = "0.33", features = ["espidf"] }

@@ -2,6 +2,39 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.6.0] - 2026-12-11
+
+Enterprise Wi-Fi and the host-build fix. **Breaking:** BLE contract 3.0.0 -> 4.0.0 (four new characteristics, two new
+mode values, ATT errors 143 to 155, the status can list `identity`, `chain`, `key`, `keypass`). Devices committed with
+0.5.x stay locked and keep working. Findings F-76 to F-88 in [docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md); the
+feature is described in [docs/ENTERPRISE-WIFI.md](docs/ENTERPRISE-WIFI.md).
+
+### Fixed
+- `cargo test` / `cargo clippy` on the host failed with `error[E0433]: cannot find 'espidf' in 'embuild'` in `build.rs`
+  (CI run 48813903479): `embuild` is now a build-dependency with its `espidf` feature (F-76).
+- The NVS mode buffer was too small for `wpa3-enterprise` (F-78); `persist_config` now reads into heap buffers (F-79) and removes the keys that do not belong to the mode (F-80).
+
+### Added
+- **WPA2-Enterprise and WPA3-Enterprise (192-bit) with EAP-TLS**, requested at first use over BLE: mode values `wpa2-enterprise` and `wpa3-enterprise`; characteristics `wifi_identity`, `enterprise_chain`, `enterprise_key`, `enterprise_key_passphrase`.
+- Strict P-384 policy: PEM chain (leaf first, 2 to 6 certificates, EC P-384, ECDSA-SHA-384, each issued by the next) and one PKCS#8 `ENCRYPTED PRIVATE KEY` (PBES2, PBKDF2-HMAC-SHA-384 or -512, AES-256-CBC); every refusal has its own ATT error (143 to 155) and status reason.
+- Chunked upload (append, empty write clears, whole-value validation at the commit); write-once like every other setting.
+- `src/pem.rs`, `src/der.rs`, `src/enterprise.rs`; `EnterpriseCredentials`, `StoredValues`, `Provisioning::from_stored_values`, `stored_values_match`; `platform::enterprise_configure` / `enterprise_enable` (unsafe, `SAFETY:` comments).
+- `scripts/check_enterprise_credentials.py`: run **before** the upload; applies the device's rules and also checks the passphrase and that the key belongs to the leaf certificate (the device cannot).
+- `docs/ENTERPRISE-WIFI.md`; requirements REQ-PROV-013, REQ-PROV-014, REQ-ENT-001 to REQ-ENT-004, REQ-BLD-007, REQ-BLD-008; hardware tests HAT-20 to HAT-24; risks R27 to R31; threats T16 to T20; STPA: 16 more unsafe control actions and 4 more loss scenarios.
+- 56 new unit tests (163 in total, was 107): `tests/enterprise_credentials.rs` (22), `tests/enterprise_provisioning.rs` (23), and new cases in the profile, status, validation and contract tests; `tests/common/pki.rs` holds an OpenSSL-generated throw-away P-384 hierarchy and negative cases.
+- Validator: `embuild` feature, stray root Rust files, private-key armour in sources, the pre-flight script's limits and OIDs against the Rust, enterprise contract block.
+
+### Changed
+- BLE contract 4.0.0; `Characteristic::ALL` has ten entries; `Cargo.toml` and `Cargo.lock` root version 0.6.0.
+- `CONFIG_ESP_TASK_WDT_TIMEOUT_S=20` and the Wi-Fi enterprise Kconfig symbols in `sdkconfig.defaults` (CI reports them; unverified).
+- `status::select_security` handles the enterprise modes; `WifiSecurity` gained `Wpa2Enterprise` and `Wpa3Enterprise192`.
+
+### Removed
+- Five stale Rust test copies at the repository root of the 0.5.0 archive (F-77).
+
+### Not verified
+Nothing was compiled or run on hardware. The enterprise path in particular: supplicant call sequence and length conventions, Kconfig names, `PmfConfiguration`, device mbedTLS support for the key protection, WPA3-Enterprise behaviour (R31).
+
 ## [0.5.0] - 2026-12-11
 
 STPA-driven hardening and a replaceable BLE layer. **Breaking:** BLE contract 2.0.0 -> 3.0.0 (status values, ATT

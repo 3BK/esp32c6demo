@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.5.x | yes |
+| 0.6.x | yes |
+| 0.5.x | no (superseded by 0.6.0: the host build failed with E0433 on `embuild::espidf`; no enterprise Wi-Fi) |
 | 0.4.x | no (superseded by 0.5.0: no pairing lock-out, bonds persisted, staged values survived reconnects) |
 | 0.3.x | no (configuration was changeable after first use) |
 | 0.2.x | no |

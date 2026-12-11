@@ -15,6 +15,10 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+# EAP-TLS with P-384 certificates is computed in software on the ESP32-C6 and can starve the idle
+# task for several seconds; the default 5 s watchdog would reboot the device in the middle of the
+# handshake (ESP-IDF's wifi_enterprise example warns about this). Unverified: HAT-20 measures it.
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
 
 # Enable NimBLE Bluetooth LE stack
 CONFIG_BT_ENABLED=y
@@ -36,6 +40,13 @@ CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 # selects the minimum security the station accepts; see docs/CNSA-ALIGNMENT.md for what the
 # Personal modes can and cannot meet.
 CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
+
+# Wi-Fi enterprise: EAP-TLS for WPA2-Enterprise and WPA3-Enterprise 192-bit (Suite-B: GCMP-256,
+# BIP-256, P-384). The symbol names are taken from the ESP-IDF Kconfig as remembered and were not
+# checked against v6.0.3: CI reports whether the generated sdkconfig contains them.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=y
+CONFIG_ESP_WIFI_GCMP_SUPPORT=y
+CONFIG_ESP_WIFI_SUITE_B_192=y
 
 # TLS: verify servers against the certificate bundle and enforce certificate lifetimes
 # (needs a synchronised clock; the firmware starts SNTP). For a private PKI replace the
