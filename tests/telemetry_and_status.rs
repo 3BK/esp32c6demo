@@ -4,14 +4,14 @@
 
 mod common;
 
-use common::{hex_psk, locked, passphrase, stage_all, HTTPS_URL, SSID};
+use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all};
 use esp32c6_freertos_demo::config::{ConfigField, Provisioning, ProvisioningState, WifiMode};
 use esp32c6_freertos_demo::contract::{
     DEVICE_ID, INDICATOR_FAULT_MS, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS,
 };
 use esp32c6_freertos_demo::status::{
-    format_status, format_wifi_status, indicator_half_period_ms, indicator_level, select_security,
-    WifiSecurity,
+    WifiSecurity, format_status, format_wifi_status, indicator_half_period_ms, indicator_level,
+    select_security,
 };
 use esp32c6_freertos_demo::telemetry::{
     build_telemetry_payload, is_success_status, redact_url, should_post_telemetry,
@@ -37,28 +37,40 @@ fn req_sta_001_unprovisioned_status_reports_what_is_missing() {
         format_status(&provisioning, false, None),
         "unprovisioned:missing:ssid,password,url"
     );
-    assert!(provisioning.stage(ConfigField::Ssid, SSID.as_bytes()).is_ok());
+    assert!(
+        provisioning
+            .stage(ConfigField::Ssid, SSID.as_bytes())
+            .is_ok()
+    );
     assert_eq!(
         format_status(&provisioning, false, None),
         "unprovisioned:missing:password,url"
     );
     stage_all(&mut provisioning);
-    assert_eq!(format_status(&provisioning, false, None), "unprovisioned:ready");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "unprovisioned:ready"
+    );
 }
 
 #[test]
 fn req_sta_001_unprovisioned_status_reports_inconsistent_values() {
     let mut provisioning = Provisioning::new();
     stage_all(&mut provisioning);
-    assert!(provisioning
-        .stage(ConfigField::Password, hex_psk().as_bytes())
-        .is_ok());
+    assert!(
+        provisioning
+            .stage(ConfigField::Password, hex_psk().as_bytes())
+            .is_ok()
+    );
     assert_eq!(
         format_status(&provisioning, false, None),
         "unprovisioned:invalid:wpa3-key"
     );
     assert!(provisioning.stage(ConfigField::Mode, b"wpa2").is_ok());
-    assert_eq!(format_status(&provisioning, false, None), "unprovisioned:ready");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "unprovisioned:ready"
+    );
 }
 
 #[test]
@@ -68,7 +80,10 @@ fn req_sta_001_locked_and_faulted_status() {
         format_status(&provisioning, true, Some("192.0.2.42")),
         "connected:192.0.2.42"
     );
-    assert_eq!(format_status(&provisioning, false, None), "connecting:lab-ap");
+    assert_eq!(
+        format_status(&provisioning, false, None),
+        "connecting:lab-ap"
+    );
     let faulted = Provisioning::from_stored(true, None, None, None, None);
     assert_eq!(format_status(&faulted, true, Some("192.0.2.42")), "fault");
 }
@@ -79,8 +94,14 @@ fn req_hmi_001_indicator_half_periods_follow_the_state() {
         indicator_half_period_ms(ProvisioningState::Unprovisioned),
         INDICATOR_UNPROVISIONED_MS
     );
-    assert_eq!(indicator_half_period_ms(ProvisioningState::Locked), INDICATOR_LOCKED_MS);
-    assert_eq!(indicator_half_period_ms(ProvisioningState::Faulted), INDICATOR_FAULT_MS);
+    assert_eq!(
+        indicator_half_period_ms(ProvisioningState::Locked),
+        INDICATOR_LOCKED_MS
+    );
+    assert_eq!(
+        indicator_half_period_ms(ProvisioningState::Faulted),
+        INDICATOR_FAULT_MS
+    );
     // Faster means more urgent: fault, then unprovisioned, then locked.
     assert!(INDICATOR_FAULT_MS < INDICATOR_UNPROVISIONED_MS);
     assert!(INDICATOR_UNPROVISIONED_MS < INDICATOR_LOCKED_MS);
@@ -188,7 +209,15 @@ fn req_sec_003_posting_policy() {
     // TLS endpoints wait for time synchronisation.
     assert!(!should_post_telemetry(true, false, HTTPS_URL));
     assert!(should_post_telemetry(true, true, HTTPS_URL));
-    assert!(!should_post_telemetry(true, false, "HTTPS://telemetry.example.test/"));
+    assert!(!should_post_telemetry(
+        true,
+        false,
+        "HTTPS://telemetry.example.test/"
+    ));
     // Plain HTTP (lab builds only) has no certificate to validate.
-    assert!(should_post_telemetry(true, false, "http://lab.example.test/ingest"));
+    assert!(should_post_telemetry(
+        true,
+        false,
+        "http://lab.example.test/ingest"
+    ));
 }
