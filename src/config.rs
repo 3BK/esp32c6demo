@@ -20,8 +20,12 @@
 use core::fmt;
 
 use crate::contract::{
-    COMMIT_COMMAND, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MAX_WRITE_BYTES,
-    MIN_PASSPHRASE_BYTES, MODE_WPA2, MODE_WPA3, PSK_HEX_BYTES,
+    ATT_APP_CONTROL_CHARACTER, ATT_APP_INCOMPLETE, ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8,
+    ATT_APP_PASSPHRASE_CHARACTERS, ATT_APP_PASSPHRASE_LENGTH, ATT_APP_SSID_TOO_LONG,
+    ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS, ATT_APP_URL_INVALID_CHARACTER,
+    ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG, ATT_APP_WPA3_PASSPHRASE, ATT_INVALID_VALUE_LENGTH,
+    ATT_WRITE_NOT_PERMITTED, COMMIT_COMMAND, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES,
+    MAX_WRITE_BYTES, MIN_PASSPHRASE_BYTES, MODE_WPA2, MODE_WPA3, PSK_HEX_BYTES,
 };
 use crate::telemetry::redact_url;
 
@@ -43,6 +47,17 @@ impl ConfigField {
             Self::Password => "Wi-Fi passphrase",
             Self::Mode => "Wi-Fi security mode",
             Self::TelemetryUrl => "telemetry URL",
+        }
+    }
+
+    /// Short machine-readable name used in status strings (`ssid`, `password`, `mode`, `url`).
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Ssid => "ssid",
+            Self::Password => "password",
+            Self::Mode => "mode",
+            Self::TelemetryUrl => "url",
         }
     }
 }
@@ -99,6 +114,54 @@ pub enum ConfigError {
     Incomplete,
     Locked,
     Faulted,
+}
+
+impl ConfigError {
+    /// Short machine-readable name, safe to log and to publish in the status characteristic.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::PayloadTooLarge => "payload-too-large",
+            Self::NotUtf8 => "not-utf8",
+            Self::SsidTooLong => "ssid-too-long",
+            Self::ControlCharacter => "control-character",
+            Self::PassphraseLength => "passphrase-length",
+            Self::PassphraseCharacters => "passphrase-characters",
+            Self::Wpa3Passphrase => "wpa3-key",
+            Self::ModeInvalid => "mode-invalid",
+            Self::UrlTooLong => "url-too-long",
+            Self::UrlInvalidCharacter => "url-character",
+            Self::UrlScheme => "url-scheme",
+            Self::UrlCredentials => "url-credentials",
+            Self::UrlAuthority => "url-authority",
+            Self::Incomplete => "incomplete",
+            Self::Locked => "locked",
+            Self::Faulted => "fault",
+        }
+    }
+
+    /// REQ-GATT-002: ATT error code returned to the BLE client for a rejected write. The
+    /// application range (128..=159) tells the client *why* without exposing any value.
+    #[must_use]
+    pub const fn att_code(self) -> u8 {
+        match self {
+            Self::PayloadTooLarge => ATT_INVALID_VALUE_LENGTH,
+            Self::Locked | Self::Faulted => ATT_WRITE_NOT_PERMITTED,
+            Self::NotUtf8 => ATT_APP_NOT_UTF8,
+            Self::SsidTooLong => ATT_APP_SSID_TOO_LONG,
+            Self::ControlCharacter => ATT_APP_CONTROL_CHARACTER,
+            Self::PassphraseLength => ATT_APP_PASSPHRASE_LENGTH,
+            Self::PassphraseCharacters => ATT_APP_PASSPHRASE_CHARACTERS,
+            Self::Wpa3Passphrase => ATT_APP_WPA3_PASSPHRASE,
+            Self::ModeInvalid => ATT_APP_MODE_INVALID,
+            Self::UrlTooLong => ATT_APP_URL_TOO_LONG,
+            Self::UrlInvalidCharacter => ATT_APP_URL_INVALID_CHARACTER,
+            Self::UrlScheme => ATT_APP_URL_SCHEME,
+            Self::UrlCredentials => ATT_APP_URL_CREDENTIALS,
+            Self::UrlAuthority => ATT_APP_URL_AUTHORITY,
+            Self::Incomplete => ATT_APP_INCOMPLETE,
+        }
+    }
 }
 
 impl fmt::Display for ConfigError {
@@ -293,14 +356,30 @@ fn is_valid_port(port: &str) -> bool {
 
 // --- Committed configuration ---------------------------------------------------
 
+/// Best-effort overwrite of a secret before its memory is released (REQ-SEC-013). Copies the
+/// allocator or the BLE stack made earlier are not reachable from here, so this narrows the
+/// exposure window; it is not a guarantee.
+fn scrub(text: &mut String) {
+    let mut bytes = core::mem::take(text).into_bytes();
+    bytes.iter_mut().for_each(|byte| *byte = 0);
+    core::hint::black_box(&bytes);
+}
+
 /// The complete, validated configuration. Its `Debug` output never contains the
-/// passphrase and reduces the URL to scheme and host (REQ-SEC-001).
+/// passphrase and reduces the URL to scheme and host (REQ-SEC-001). The passphrase is
+/// overwritten when the value is dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
     pub ssid: String,
     pub password: String,
     pub mode: WifiMode,
     pub telemetry_url: String,
+}
+
+impl Drop for DeviceConfig {
+    fn drop(&mut self) {
+        scrub(&mut self.password);
+    }
 }
 
 impl fmt::Debug for DeviceConfig {
@@ -353,6 +432,42 @@ struct Staged {
     password: Option<String>,
     mode: Option<WifiMode>,
     telemetry_url: Option<String>,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(password) = self.password.as_mut() {
+            scrub(password);
+        }
+    }
+}
+
+/// What a `commit` would do right now (REQ-PROV-011). Published in the status characteristic so
+/// the operator can see whether the staged values are complete before committing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitReadiness {
+    /// All required values are staged and consistent: `commit` will be attempted.
+    Ready,
+    /// Required values are still missing.
+    Missing(Vec<ConfigField>),
+    /// Values are complete but inconsistent (for example a raw hex key in WPA3 mode).
+    Invalid(ConfigError),
+    /// The device is locked or faulted: nothing can be committed.
+    Closed,
+}
+
+/// REQ-PROV-012: true when what was read back from storage is exactly `config`. Used to confirm
+/// a persist before the device locks.
+#[must_use]
+pub fn stored_matches(
+    config: &DeviceConfig,
+    ssid: Option<&str>,
+    password: Option<&str>,
+    mode: Option<&str>,
+    telemetry_url: Option<&str>,
+) -> bool {
+    let reloaded = Provisioning::from_stored(true, ssid, password, mode, telemetry_url);
+    reloaded.config() == Some(config)
 }
 
 /// Write-once provisioning state machine.
@@ -479,6 +594,42 @@ impl Provisioning {
             missing.push(ConfigField::TelemetryUrl);
         }
         missing
+    }
+
+    /// REQ-PROV-010: forget everything staged so far. Called whenever a BLE connection starts or
+    /// ends, so a commit can only act on values written during the same connection. Returns true
+    /// when something was discarded. No effect once locked or faulted.
+    pub fn clear_staged(&mut self) -> bool {
+        if self.state != ProvisioningState::Unprovisioned || self.staged == Staged::default() {
+            return false;
+        }
+        self.staged = Staged::default();
+        true
+    }
+
+    /// REQ-PROV-011: what a commit would do right now.
+    #[must_use]
+    pub fn readiness(&self) -> CommitReadiness {
+        if self.state != ProvisioningState::Unprovisioned {
+            return CommitReadiness::Closed;
+        }
+        let missing = self.missing_fields();
+        if !missing.is_empty() {
+            return CommitReadiness::Missing(missing);
+        }
+        match self.prepare_commit() {
+            Ok(_) => CommitReadiness::Ready,
+            Err(error) => CommitReadiness::Invalid(error),
+        }
+    }
+
+    /// REQ-SEC-013: factory reset of the in-memory state. Drops the committed configuration and
+    /// everything staged (overwriting the passphrases) and returns to `Unprovisioned`. The caller
+    /// erases storage first, while holding the same lock that serialises `commit`.
+    pub fn wipe(&mut self) {
+        self.committed = None;
+        self.staged = Staged::default();
+        self.state = ProvisioningState::Unprovisioned;
     }
 
     const fn ensure_writable(&self) -> Result<(), ConfigError> {

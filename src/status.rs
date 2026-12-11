@@ -1,8 +1,10 @@
-//! Status strings (BLE status characteristic) and Wi-Fi security selection.
+//! Status strings (BLE status characteristic), local indicator pattern and Wi-Fi security
+//! selection.
 
-use crate::config::{ProvisioningState, WifiMode};
+use crate::config::{CommitReadiness, ConfigField, Provisioning, ProvisioningState, WifiMode};
+use crate::contract::{INDICATOR_FAULT_MS, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS};
 
-/// REQ-STA-001: Wi-Fi part of the status characteristic value.
+/// Wi-Fi part of the status characteristic value.
 ///
 /// `disconnected`, `connecting:<ssid>`, `connected:<ipv4>` and, when the IP address is not
 /// yet known, plain `connected`.
@@ -20,20 +22,49 @@ pub fn format_wifi_status(connected: bool, ssid: &str, ip: Option<&str>) -> Stri
     }
 }
 
-/// REQ-STA-001: full status value. `unprovisioned` means the device is waiting for first-use
-/// provisioning; `fault` means the stored configuration is invalid (factory reset required).
+/// REQ-STA-001, REQ-PROV-011: the status characteristic value for the whole device.
+///
+/// - unprovisioned: `unprovisioned:ready`, `unprovisioned:missing:<ssid,password,url>` or
+///   `unprovisioned:invalid:<reason>`, so the operator knows whether a commit will succeed;
+/// - faulted: `fault`;
+/// - locked: the Wi-Fi status.
 #[must_use]
-pub fn format_device_status(
-    state: ProvisioningState,
-    connected: bool,
-    ssid: &str,
-    ip: Option<&str>,
-) -> String {
-    match state {
-        ProvisioningState::Unprovisioned => "unprovisioned".to_string(),
+pub fn format_status(provisioning: &Provisioning, connected: bool, ip: Option<&str>) -> String {
+    match provisioning.state() {
         ProvisioningState::Faulted => "fault".to_string(),
-        ProvisioningState::Locked => format_wifi_status(connected, ssid, ip),
+        ProvisioningState::Locked => {
+            let ssid = provisioning.config().map_or("", |config| config.ssid.as_str());
+            format_wifi_status(connected, ssid, ip)
+        }
+        ProvisioningState::Unprovisioned => match provisioning.readiness() {
+            CommitReadiness::Ready => "unprovisioned:ready".to_string(),
+            CommitReadiness::Missing(fields) => {
+                let names: Vec<&str> = fields.iter().copied().map(ConfigField::token).collect();
+                format!("unprovisioned:missing:{}", names.join(","))
+            }
+            CommitReadiness::Invalid(error) => format!("unprovisioned:invalid:{}", error.token()),
+            CommitReadiness::Closed => "unprovisioned".to_string(),
+        },
     }
+}
+
+/// REQ-HMI-001: half period of the indicator blink for a state, in milliseconds. A fast blink
+/// means the device accepts provisioning, a slow blink means it is locked, a very fast blink means
+/// the stored configuration is invalid.
+#[must_use]
+pub const fn indicator_half_period_ms(state: ProvisioningState) -> u32 {
+    match state {
+        ProvisioningState::Unprovisioned => INDICATOR_UNPROVISIONED_MS,
+        ProvisioningState::Locked => INDICATOR_LOCKED_MS,
+        ProvisioningState::Faulted => INDICATOR_FAULT_MS,
+    }
+}
+
+/// REQ-HMI-001: indicator output level at `now_ms` since boot.
+#[must_use]
+pub fn indicator_level(state: ProvisioningState, now_ms: u64) -> bool {
+    let half = u64::from(indicator_half_period_ms(state));
+    (now_ms / half) % 2 == 0
 }
 
 /// Wi-Fi security level the firmware is willing to join. It is the *minimum* accepted:
