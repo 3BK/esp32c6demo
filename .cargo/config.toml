@@ -1,24 +1,31 @@
-# Cargo configuration for the ESP32-C6 (RISC-V, ESP-IDF) firmware.
-# Modelled on the esp-rs/esp-idf-template; see docs/BUILD-AND-TEST.md.
+# Cargo configuration for the ESP32-C6 (RISC-V, ESP-IDF, FreeRTOS) firmware.
+# Modelled on esp-rs/esp-idf-template; see docs/BUILD-AND-TEST.md.
 #
-# Host-side unit tests override the default target:
-#   cargo test --target x86_64-unknown-linux-gnu --lib --tests
+# There is deliberately no `[build] target` and no global `[unstable]` table:
+#   * `cargo test`, `cargo clippy`, `cargo fmt` work on a normal host with no ESP toolchain.
+#   * Only the firmware aliases below use the unstable `build-std` feature.
 
-[build]
-target = "riscv32imac-esp-espidf"
-
-[target.'cfg(target_os = "espidf")']
+[target.riscv32imac-esp-espidf]
 # ldproxy forwards the ESP-IDF link line produced by esp-idf-sys/embuild.
 # Install once with: cargo install ldproxy --locked
 linker = "ldproxy"
 runner = "espflash flash --monitor"
+# `espidf_time64` selects a 64-bit time_t for ESP-IDF 5.x+ in older std/libc; newer
+# libc defaults to it and ignores the flag. Newlib is selected in sdkconfig.defaults,
+# so the `espidf_picolibc` flag (ESP-IDF 6 default libc) is intentionally not set.
 rustflags = ["--cfg", "espidf_time64"]
 
-# Tier-3 target: the standard library is built from source (needs rust-src).
-[unstable]
-build-std = ["std", "panic_abort"]
+[alias]
+# `*-esp-espidf` is a Tier-3 target: std is built from source, which is an unstable
+# Cargo feature. On a stable toolchain this needs RUSTC_BOOTSTRAP=1 in the environment
+# (CI sets it for the firmware build step only). See docs/BUILD-AND-TEST.md.
+fw = "build --release --target riscv32imac-esp-espidf -Zbuild-std=std,panic_abort"
+fw-dev = "build --target riscv32imac-esp-espidf -Zbuild-std=std,panic_abort"
+fw-flash = "run --release --target riscv32imac-esp-espidf -Zbuild-std=std,panic_abort"
 
 [env]
 MCU = "esp32c6"
-# Pinned for reproducible builds; keep in sync with docs/BUILD-AND-TEST.md.
-ESP_IDF_VERSION = "v5.5.5"
+# Pinned for reproducible builds; not forced, so an ESP_IDF_VERSION in the process
+# environment (for example the workflow_dispatch input) takes precedence.
+# Keep in sync with docs/BUILD-AND-TEST.md.
+ESP_IDF_VERSION = "v6.0.3"
