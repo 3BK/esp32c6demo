@@ -22,13 +22,14 @@ threats below that came from it are marked *(STPA)*.
 | Firmware image and build chain | built in GitHub Actions, flashed by operators |
 | BLE pairing passkey | printed on the serial console |
 | Provisioning lock (commit marker) | one NVS value; cleared only by a factory reset |
+| Enterprise credentials (EAP-TLS) | an identity, a P-384 certificate chain, an encrypted PKCS#8 private key and its passphrase: written over BLE once, stored in NVS (the key and its passphrase together, plaintext unless flash encryption is on), held by the supplicant for every association; never readable over BLE, never logged |
 
 Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/UART, JTAG and the BOOT button
 (physical access), CI/CD pipeline.
 
 ## Threats and controls
 
-| ID | Threat | Control in 0.5.0 | Residual |
+| ID | Threat | Control in 0.6.0 | Residual |
 |----|--------|------------------|----------|
 | T1 | Anyone in BLE range writes Wi-Fi settings or reads the URL (CWE-306, CWE-319) | LE Secure Connections with MITM protection, **no bonding**; `*_ENC` and `*_AUTHEN` on every characteristic and a link check in the tested profile; legacy pairing disabled; random passkey; configuration characteristics write-only; one connection at a time | passkey on the console only (R1); BLE crypto is not CNSA (G2) |
 | T2 | A paired or compromised client **changes the configuration after deployment** (repoints telemetry, swaps the SSID) (CWE-284, CWE-345) | write-once: stage, one validated commit, then every write rejected; BLE advertising stops; lock is a persisted marker, reboot never unlocks | physical factory reset is possible by design (T10) |
@@ -44,6 +45,11 @@ Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/
 | T13 *(STPA)* | A commit uses values staged by someone else earlier, or a stale authorisation survives (CWE-285, CWE-613) | staged values discarded when a connection starts or ends; no bonds, nothing persisted by the BLE stack | none known |
 | T14 *(STPA)* | The owner cannot reset the device because it is busy, or a reset races a commit and leaves a half-configured device (CWE-362) | reset button sampled by its own 100 ms task; reset takes the commit lock, erases storage first, then wipes RAM and stops Wi-Fi | physical access defeats the lock by design (R14) |
 | T15 *(STPA)* | Telemetry follows a redirect to cleartext or another host (CWE-601) | contract: the collector must not redirect | the client's behaviour is unverified; HAT-5 case (e) (R20) |
+| T16 *(STPA)* | A client uploads credentials that weaken the link: P-256 or RSA keys, SHA-256 signatures, a key protected with AES-128 or HMAC-SHA-256 or not at all (CWE-326, CWE-327) | the commit refuses anything but P-384 / ECDSA-SHA-384 certificates and a PBES2 / PBKDF2-HMAC-SHA-384 or -512 / AES-256-CBC key, each with a named reason (REQ-ENT-001, REQ-ENT-002) | the device does not verify signatures; the pre-flight script does |
+| T17 *(STPA)* | A malformed, duplicated or truncated chunked upload corrupts the credentials or crashes the parser (CWE-20, CWE-130) | strict PEM and base64, a bounded DER reader that never panics (truncation and byte-flip sweeps in the tests), whole-value validation at the commit, size caps, an empty write clears | none known |
+| T18 *(STPA)* | The device associates with a rogue RADIUS server or access point (CWE-295, CWE-757) | at least one CA in the chain, always installed as trust anchor; WPA3-Enterprise 192-bit requires protected management frames and Suite-B; no WPA2-Enterprise downgrade expected (HAT-21) | server certificate validity period not enforced (R28); the trust anchors come from the client chain (R30); behaviour unverified (R31) |
+| T19 *(STPA)* | The private key and its passphrase are read from flash or intercepted on the BLE link (CWE-312, CWE-319) | the key is encrypted (AES-256) and never readable over BLE; the passphrase is overwritten after use in RAM | both are stored together in NVS (R29); the BLE link is weaker than the credentials (R16, G2) |
+| T20 *(STPA)* | A wrong passphrase or a key that does not match the certificate is committed and the device can never authenticate (availability, CWE-1284) | the pre-flight script checks both; the device shows `connecting` with the existing back-off; recovery is the factory reset | not detectable on the device (R27) |
 | T11 | Lab-only insecure options reach a release | feature is off by default; CI builds default features; validator checks the release command | none known |
 
 ## Control mapping
@@ -57,7 +63,8 @@ Boundaries: BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/
 | Transport security | A.8.24, A.8.20, A.8.21 | SC-8, SC-13, SC-23 | 4.2.1 | 3.10 | CCCS ITSP.40.062, ITSP.40.111; GO-ITS 25 | HTTPS, bundle validation, TLS 1.2/1.3, collector policy | Partial |
 | Cryptographic standards | A.8.24 | SC-12, SC-13 | 3.6, 4.2.1 | 3.10 | CCCS ITSP.40.111 | [CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md) | Partial |
 | Time synchronisation | A.8.17 | AU-8, SC-45 | 10.6 | 8.4 | | SNTP, gate before TLS | Partial |
-| Wireless security | A.8.20, A.8.21 | AC-18, SC-40 | 2.3 | 12.6 | GO-ITS 25 | WPA3 default / WPA2 explicit, thresholds, no open networks | Partial |
+| Wireless security | A.8.20, A.8.21 | AC-18, SC-40 | 2.3 | 12.6 | GO-ITS 25 | WPA3 default / WPA2 explicit, thresholds, no open networks; WPA2/WPA3-Enterprise (EAP-TLS, P-384) on request | Partial |
+| Credential and key management | A.8.24, A.5.17 | IA-5, SC-12, SC-17 | 3.6, 8.3 | 3.10, 5 | CCCS ITSP.40.111 | P-384 / SHA-384 chain, PBES2 AES-256 key, write-once, never readable, pre-flight check | Partial (R27, R29) |
 | Secure configuration baseline | A.8.9 | CM-2, CM-6, CM-7 | 2.2.1 | 4.1 | | `sdkconfig.defaults`, pinned ESP-IDF, CI `sdkconfig` check | Implemented |
 | Secure development and testing | A.8.25 to A.8.29 | SA-11, SA-15, SI-10, SA-8 | 6.2.1, 6.2.4 | 16 | | tests in `tests/`, contracts, CI gates, `SAFETY:` rule, review checklist, STPA analysis | Implemented |
 | Change management of security components | A.8.32 | CM-3, CM-4, SA-10 | 6.5.1 | 16 | | replaceable BLE adapter behind a tested profile, gated cut-over ([BLE-LAYER.md](BLE-LAYER.md)) | Implemented (cut-over not yet done) |
@@ -98,7 +105,7 @@ Some of these burn eFuses and cannot be undone, so they are decisions, not defau
 | Trust only your CA | custom certificate bundle (`CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE`) holding a P-384 CA instead of the default full bundle | R4, G4 |
 | Pin TLS suites on the device | raw ESP-IDF HTTP client with `ciphersuites_list` | G3, G5 |
 | Authenticate the device to the collector | mutual TLS via `client_certificate` and `private_key` in the HTTP client configuration, or a per-device token | R5 |
-| CNSA-aligned Wi-Fi | WPA3-Enterprise 192-bit with certificate provisioning (new mode) | G1 |
+| CNSA-aligned Wi-Fi | WPA3-Enterprise 192-bit with certificate provisioning: **built in 0.6.0** (`wpa3-enterprise`), unverified on hardware | G1 (partly closed; see [ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md)) |
 | Out-of-band passkey | factory-printed passkey or an authenticated provisioning bench | R1 |
 | Signed OTA updates with rollback | ESP-IDF OTA with secure boot | R6 |
 | Internal time source | configure the SNTP server list for your network | T5, G8 |
@@ -134,3 +141,8 @@ Some of these burn eFuses and cannot be undone, so they are decisions, not defau
 | R24 | While a Wi-Fi connect or a POST blocks the main loop (up to the 10 s timeout) the BLE status and advertising decisions are not updated | accept; the reset button and the indicator no longer depend on the loop |
 | R25 | An operator can commit values with a typo; the only correction is a physical factory reset | accept: operations decision; a confirmation protocol would need client-side support that cannot be tested here |
 | R26 | Release artifacts are unsigned and carry no build provenance attestation; the only protection is naming, checksums and the rule to flash artifacts of `main` pushes only | add build provenance attestation and Secure Boot signing (R6, G6) |
+| R27 | The device cannot check that the key passphrase is right or that the key belongs to the leaf certificate (it never decrypts the key); a wrong value is committed and the device cannot authenticate until a factory reset | run `scripts/check_enterprise_credentials.py` before every upload (it checks both); HAT-22 records what an operator sees |
+| R28 | The validity period of the RADIUS server's certificate is probably not enforced: there is no trusted time before the association, and the supplicant's default for the time check was not verified, so an expired or not-yet-valid server certificate may be accepted | accept for the demo, or provide an authenticated time source and test (HAT-24); consider short-lived server certificates |
+| R29 | The enterprise private key and its passphrase are stored together in NVS in plaintext, so the PKCS#8 envelope gives no protection against flash readout | enable flash and NVS encryption before field use (R2; only XTS-AES-128 on the ESP32-C6, G7) |
+| R30 | The trust anchors for the RADIUS server certificate are the issuing certificates of the client chain: a server certificate from a different CA is refused, and an intermediate used as anchor trusts everything it issued; there is no separate server-CA characteristic | answer the question in ENTERPRISE-WIFI.md section 9; add a server-CA characteristic if the hierarchies differ |
+| R31 | The enterprise path was never compiled or run: the `esp_eap_client_*` call sequence and length conventions (notably for the passphrase), the Kconfig symbol names, the device mbedTLS accepting PBES2 / PBKDF2-HMAC-SHA-384 / AES-256-CBC keys, the WPA3-Enterprise behaviour of `WPA2Enterprise` + PMF required, and the heap and watchdog needs of software P-384 handshakes next to the BLE stack | HAT-20, HAT-21, HAT-24; fix by adjusting `platform.rs` or the key protection policy |

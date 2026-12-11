@@ -22,7 +22,7 @@ NSA's published timeline treats CNSA 1.0 as in active use until about 2030/2031 
 |-----------|-----------------------|-----------------|
 | Wi-Fi, `wpa3` mode (default) | WPA3-Personal (SAE), protected management frames, minimum-security threshold = WPA3 | **Not CNSA.** Stronger than WPA2, but data protection is still 128-bit CCMP and SAE is normally run with a P-256 group (which groups ESP-IDF offers was not verified). |
 | Wi-Fi, `wpa2` mode (explicit choice) | WPA2-Personal threshold | **Not CNSA.** Compatibility mode only. |
-| Wi-Fi, WPA3-Enterprise 192-bit | not implemented | **The only CNSA-aligned Wi-Fi mode.** ESP-IDF supports it on ESP32-C6 (GCMP-256, BIP-256, RSA-3072 or EC certificates, Suite-B EAP-TLS). Needs certificate provisioning; see G1. |
+| Wi-Fi, WPA3-Enterprise 192-bit (`wpa3-enterprise`) | EAP-TLS with a P-384 / ECDSA-SHA-384 chain and an AES-256 / PBKDF2-SHA-384 protected key; Suite-B certification; protected management frames required (built in 0.6.0, **never run on hardware**) | **The only CNSA-aligned Wi-Fi mode**, and it is now selectable at first use. The BLE link that carries the credentials is not CNSA (G2), and flash is not AES-256 (G7); see G1 and [ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md). |
 | BLE provisioning | LE Secure Connections, MITM, **no bonding**, random passkey, lock-out after repeated failures, write-once, advertising only while unprovisioned | **Not CNSA** (P-256 key agreement, 128-bit AES). Exposure is minimised instead; see G2. |
 | TLS to the collector | HTTPS only; TLS 1.2 and 1.3; ChaCha20-Poly1305, DTLS and renegotiation disabled where the symbols exist; certificate validation against a bundle | **Partly.** Suite and curve enforcement is the collector's job; see G3, G4 and HAT-5. |
 | Build artifact hashes | SHA-384 (`SHA384SUMS`) plus SHA-256 for convenience | **Yes.** |
@@ -54,6 +54,8 @@ Notes:
 
 | Use | Algorithm | Where decided | CNSA 1.0 |
 |-----|-----------|---------------|----------|
+| EAP-TLS handshake and client authentication (`wpa2-enterprise`, `wpa3-enterprise`) | P-384 ECDSA / SHA-384 certificates (enforced at the commit); Suite-B ciphers in `wpa3-enterprise` | the supplicant (mbedTLS) | yes in `wpa3-enterprise` if HAT-20 / HAT-21 confirm; the Wi-Fi data cipher is GCMP-256 there and CCMP-128 in `wpa2-enterprise` |
+| Private key at rest and on the wire | PKCS#8, PBES2, PBKDF2-HMAC-SHA-384 or -512, AES-256-CBC (enforced at the commit) | PBKDF2 / AES in the file; NVS stores it with its passphrase | the envelope yes; **no protection at rest** without flash encryption (R29, G7) |
 | BLE pairing key agreement | ECDH P-256 (LE Secure Connections) | NimBLE | no |
 | BLE link encryption | AES-128 CCM | Bluetooth specification | no |
 | Wi-Fi WPA3-Personal | SAE; CCMP-128 | ESP-IDF Wi-Fi stack | no |
@@ -98,7 +100,7 @@ What the device does about it:
 
 | ID | Area | CNSA requirement | This project | Why / evidence | Closing path |
 |----|------|------------------|--------------|----------------|--------------|
-| G1 | Wi-Fi | WPA3-Enterprise 192-bit (AES-256 GCMP, SHA-384, P-384 / RSA-3072 certificates) | personal modes only | Supported by ESP-IDF on ESP32-C6, but needs a CA certificate, client certificate and key (large BLE writes or a secure channel) and an enterprise access point | Add a third mode `wpa3-192` with certificate provisioning; separate design and hardware test |
+| G1 | Wi-Fi | WPA3-Enterprise 192-bit (AES-256 GCMP, SHA-384, P-384 / RSA-3072 certificates) | **built, unverified**: `wpa3-enterprise` (EAP-TLS, P-384 chain, SHA-384 signatures, Suite-B certification, PMF required) | The ESP-IDF API exists on the ESP32-C6 (documented, not run); remaining: confirm on hardware that no WPA2-Enterprise access point is accepted (HAT-21), that the supplicant reads a PBES2 / SHA-384 / AES-256 key (HAT-20, R31), and that the server certificate validity can be enforced (R28) | HAT-20, HAT-21, HAT-24; WPA3-Enterprise 192-bit needs an access point that offers it |
 | G2 | BLE | AES-256, P-384 | P-256 / AES-128 in the Bluetooth specification | Cannot be changed by firmware | Application-layer encryption of the passphrase (ECDH P-384 + AES-256-GCM) over the characteristic, or provision over a wired channel |
 | G3 | TLS client | pin AES-256-GCM / SHA-384 / P-384 on the client | not pinned on the device | `ciphersuites_list` exists in ESP-IDF but is not exposed by the wrapper used | Raw ESP-IDF HTTPS client, or wait for wrapper support; until then collector policy plus HAT-5 |
 | G4 | TLS trust | P-384 / RSA-3072+ chains | default full public-CA bundle | A private CA with a custom bundle is a site decision | `CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE` with only your P-384 CA |

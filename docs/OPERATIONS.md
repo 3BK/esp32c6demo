@@ -15,15 +15,19 @@ passkey entry and writing GATT characteristics (for example a generic BLE explor
 3. Within the same connection, write UTF-8 strings (no length prefix) to the characteristics. Nothing is stored yet; you
    may rewrite any of them:
    - **SSID**: up to 32 bytes.
-   - **Passphrase**: 8-63 printable ASCII characters (64 hex digits only in `wpa2` mode).
-   - **Mode** (optional): `wpa3` or `wpa2`. Not written means `wpa3`. Use `wpa2` only for an access point that
-     cannot do WPA3-Personal.
+   - **Passphrase** (personal modes only): 8-63 printable ASCII characters (64 hex digits only in `wpa2` mode).
+   - **Mode** (optional): `wpa3`, `wpa2`, `wpa3-enterprise` or `wpa2-enterprise`. Not written means `wpa3`. Use
+     `wpa2` only for an access point that cannot do WPA3-Personal. The two enterprise modes (EAP-TLS) take the
+     credentials described in [ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md) instead of a passphrase: **write the mode
+     before them**.
    - **Telemetry URL**: `https://host[:port]/path`, up to 255 bytes, no `user:pass@`.
    A rejected write returns an ATT error and changes nothing; the code says why (table below). The reason is also on
    the console, never the value.
 4. Read the status characteristic. It must say **`unprovisioned:ready`**. If it says
    `unprovisioned:missing:ssid,password,url` (some of the three) a value is still missing; if it says
-   `unprovisioned:invalid:wpa3-key` the passphrase is a 64-digit hex key but the mode is `wpa3`.
+   `unprovisioned:invalid:wpa3-key` the passphrase is a 64-digit hex key but the mode is `wpa3`. An enterprise mode
+   asks for `identity,chain,key,keypass` instead of `password`, and its `invalid` reasons are listed under
+   [Enterprise credentials](#enterprise-credentials).
 5. Write **`commit`** (exactly, lower case, no newline) to the commit characteristic. The device validates all four
    values together, stores them, reads them back, and locks. A rejected commit (missing field, `wpa3` with a 64-digit
    key, flash error) changes nothing and can be corrected and retried.
@@ -32,6 +36,27 @@ passkey entry and writing GATT characteristics (for example a generic BLE explor
    confirm at the collector instead.
 7. Confirm at the collector that a 2xx POST arrives about every 5 s. Telemetry starts only after SNTP has
    synchronised the clock.
+
+### Enterprise credentials
+
+For `wpa2-enterprise` or `wpa3-enterprise` (WPA3-Enterprise 192-bit), after the SSID and the mode write, in the same
+connection: the **identity**, the **certificate chain** (PEM, leaf first, P-384, appended chunk by chunk), the encrypted
+**private key** (PKCS#8 PEM, appended chunk by chunk), the **key passphrase**, and the telemetry URL; then check
+`unprovisioned:ready` and `commit`.
+
+- **Check the files first** with `scripts/check_enterprise_credentials.py`. The device cannot tell a wrong passphrase
+  or a key that belongs to another certificate; after the commit only a factory reset fixes it (R27).
+- Each chunk is at most 512 bytes of printable ASCII or white space; an **empty write clears** the chain, the key or
+  the other value so it can be uploaded again; the chain may total 6144 bytes and the key 2048 bytes.
+- The values are validated as a whole at the commit; the status shows the verdict beforehand
+  (`unprovisioned:invalid:chain-order`, `cert-not-p384`, `key-protection`, ...).
+- If you use a Wi-Fi passphrase together with an enterprise mode, or enterprise material with a personal mode, the
+  status says `unprovisioned:invalid:credential-mix`.
+- With a locked enterprise device the status becomes `connecting:<ssid>` while EAP-TLS runs and `connected:<ipv4>`
+  afterwards. A wrong key or passphrase never gets past `connecting` (HAT-22). Association takes longer than with a
+  passphrase because P-384 is computed in software.
+
+Everything about the rules, the file preparation and the limits: [ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md).
 
 **The commit is final.** Typos found afterwards need a factory reset. Confirm every value before you commit.
 A reboot never unlocks the device.
@@ -46,7 +71,7 @@ Five consecutive connections that end without an encrypted, authenticated link m
 pairing resets the counters and a reboot clears them. If you cannot find the device after several attempts, wait or
 power-cycle it. Casual connect-and-leave scans count as failed attempts.
 
-### Status values and ATT error codes (BLE contract 3.0.0)
+### Status values and ATT error codes (BLE contract 4.0.0)
 
 | Status value | Meaning |
 |--------------|---------|
@@ -65,8 +90,14 @@ power-cycle it. Casual connect-and-leave scans count as failed attempts.
 | 140 | commit without all required values |
 | 141 | commit payload is not exactly `commit` |
 | 142 | the configuration could not be stored (flash error); retry |
+| 143 to 155 | enterprise credentials rejected: 143 identity, 144 not plain PEM, 145 chain too large, 146 key too large, 147 chain too short, 148 certificate not well-formed, 149 chain order, 150 certificate key not P-384, 151 certificate not signed with ECDSA/SHA-384, 152 key not an `ENCRYPTED PRIVATE KEY`, 153 key protection not PBES2/PBKDF2-SHA-384 or -512/AES-256-CBC, 154 key passphrase, 155 credential mix |
 
 ### Upgrade notes
+
+- **From 0.5.x:** devices that were committed keep their configuration and stay locked (the stored keys are
+  unchanged). Contract 4.0.0 adds four characteristics, two mode values and ATT errors 143 to 155; the status
+  `unprovisioned:missing:` can now list `identity`, `chain`, `key` and `keypass`. Clients that only know the personal
+  modes keep working. A device flashed with 0.6.0 raises the task watchdog timeout from 5 s to 20 s.
 
 - **From 0.4.x:** devices that were committed keep their configuration and stay locked (the stored keys are
   unchanged). Bonds stored by 0.4.x are ignored. The indicator output moved from GPIO4 to **GPIO10**: move any
@@ -147,7 +178,7 @@ Run once per firmware version on a representative DevKit. Record pass/fail, firm
 | HAT-6 | Block NTP at the firewall, commit an HTTPS URL. | No POST until time is synchronised; POSTs start after NTP is allowed. |
 | HAT-7 | Run for 24 h with the access point rebooted twice. | Device reconnects without intervention; no reboots from the watchdog. |
 | HAT-8 | Run `strings` on the `.elf` and `.bin`; run `sha384sum -c SHA384SUMS`; check the artifact name and `BUILD-INFO.txt`. | No Wi-Fi credentials or site URLs are present; checksums match; the artifact is from a push to `main`. |
-| HAT-9 | After any change of ESP-IDF, Rust toolchain, an `esp-idf-*` / `esp32-nimble` version, the BLE adapter or `sdkconfig.defaults`: repeat HAT-1 to HAT-5 and HAT-10 to HAT-19 on the new image and compare the generated `sdkconfig` with the previous one. | Same results as before; no security-relevant setting silently dropped. |
+| HAT-9 | After any change of ESP-IDF, Rust toolchain, an `esp-idf-*` / `esp32-nimble` version, the BLE adapter or `sdkconfig.defaults`: repeat HAT-1 to HAT-5 and HAT-10 to HAT-24 on the new image and compare the generated `sdkconfig` with the previous one. | Same results as before; no security-relevant setting silently dropped. |
 | HAT-10 | Provision once per case, factory-resetting between cases: (a) mode `wpa3` against a WPA3-only access point; (b) `wpa3` against a transition-mode (WPA2/WPA3) access point; (c) `wpa3` against a WPA2-only access point; (d) `wpa2` against a WPA2-only access point; (e) `wpa3` with a 64-digit hex key. Record the key management the access point reports. | (a) connects with SAE; (b) connects, access point reports SAE; (c) **does not connect** (no downgrade); (d) connects; (e) the writes are accepted, the status shows `unprovisioned:invalid:wpa3-key`, and the commit is rejected with ATT 133. If a station without protected management frames can still join in (a) or (b), record it as a finding. |
 | HAT-11 | After a successful commit: (a) try to write every characteristic, including `commit` again, with valid values; (b) scan for `ESP32C6-PROV`; (c) with a client connected at the moment of the commit, note whether the connection ends; (d) reboot and repeat (a) and (b). | (a) every write is rejected with ATT 3; (b) not advertised within 1 s of the commit; (c) raw adapter: the connection is terminated; default adapter: the connection may stay but every write is refused (R-21); (d) same, and the device reconnects to Wi-Fi without BLE. |
 | HAT-12 | On a locked device: (a) hold BOOT 5 s and release; (b) hold BOOT 10 s and release when asked; (c) afterwards scan, pair and read the status; (d) dump the `nvs` partition (`espflash read-flash`) and search for the SSID and passphrase; (e) hold BOOT, then reset the board; (f) while Wi-Fi is connected, perform (b) and watch the access point; (g) start a commit and a reset together (script the commit, hold BOOT). | (a) nothing happens; (b) console reports completion and the device restarts; (c) advertised again, new passkey, status `unprovisioned:missing:...`; (d) neither value is found; (e) ROM download mode (documented behaviour; do not use it as a reset); (f) the station leaves the access point at once, not after the restart; (g) either the commit completes and then the reset wipes it, or the reset wins; never a half-written configuration. |
@@ -158,3 +189,8 @@ Run once per firmware version on a representative DevKit. Record pass/fail, firm
 | HAT-17 | (a) Watch an LED on GPIO10 in each state; (b) attach the LED and a probe to GPIO10 and power-cycle repeatedly. | (a) 250 ms blink unprovisioned, 1 s locked, 100 ms fault; (b) the chip always boots normally. |
 | HAT-18 | Scan with two different BLE scanners while unprovisioned. | The device shows the name `ESP32C6-PROV` **and** the service UUID. If one is missing with the default adapter, that is the 31-byte payload limit (R-21): record it and use the raw adapter or split the payload. |
 | HAT-19 | Build with `--features ble-idf` and run HAT-1 to HAT-3, HAT-10 to HAT-12 and HAT-13 to HAT-18 on that image. This is gate G3 of the BLE cut-over ([BLE-LAYER.md](BLE-LAYER.md#cut-over-procedure)). | Same results as the default adapter, with the documented differences (new passkey per pairing; connection terminated after commit; split advertisement). |
+| HAT-20 | Enterprise happy path, once per mode (`wpa2-enterprise`, `wpa3-enterprise`) against a RADIUS server and an access point that offer EAP-TLS with a P-384 hierarchy (the 192-bit mode needs an access point with WPA3-Enterprise 192-bit). Check the files with `scripts/check_enterprise_credentials.py` first (PASS), upload them over BLE in chunks, commit. Record the time from the commit to `connected`, the free heap before the commit and after the association, and whether the task watchdog fired. Then check the telemetry at the collector, factory-reset and provision the other mode. | The status goes `unprovisioned:ready`, then (after the commit) `connecting:<ssid>`, then `connected:<ipv4>`; no watchdog reboot; telemetry arrives; the supplicant accepted the key (this is where R31 is confirmed or refuted: PBES2 / PBKDF2-HMAC-SHA-384 / AES-256-CBC support in the device's mbedTLS). |
+| HAT-21 | Server validation and downgrade: (a) the RADIUS server certificate is issued by a CA that is **not** in the client chain; (b) `wpa3-enterprise` against an access point that offers only WPA2-Enterprise; (c) `wpa3-enterprise` against an access point without protected management frames; (d) key passphrases of exactly 8 and exactly 128 characters, and one with spaces. | (a) the association fails (record the supplicant's log); (b) and (c) the device **does not connect**; (d) the key is accepted by the supplicant (this settles the length convention for the passphrase, R31). |
+| HAT-22 | Wrong values that the device cannot detect, uploaded deliberately **without** the pre-flight check: (a) the wrong passphrase for the key; (b) a valid key that belongs to another certificate. | The commit succeeds and the device locks; the status never leaves `connecting:<ssid>`; the supplicant logs the reason; the back-off applies (HAT-16); only a factory reset recovers it (R27). Record exactly what the log says, so that an operator can recognise the case. |
+| HAT-23 | Upload robustness, one case at a time, then power-cycle after each: (a) a chunk uploaded twice; (b) a truncated chain; (c) a chain with P-256 keys; (d) with SHA-256 signatures; (e) in the wrong order; (f) a leaf only; (g) an AES-128 key; (h) a key with HMAC-SHA-256; (i) an unencrypted key; (j) a legacy `Proc-Type` key; (k) 7 certificates; (l) the status read between chunks; (m) a Wi-Fi passphrase together with an enterprise mode, and enterprise material with `wpa3`. | Every case: the status or the commit names the documented reason (ATT 144 to 155) and nothing is stored (after the power cycle the device is unprovisioned, and the indicator blinks fast); an empty write clears the value and a corrected upload then reaches `unprovisioned:ready`. |
+| HAT-24 | Time and CPU: (a) a RADIUS server certificate that has expired; (b) a six-certificate chain; (c) repeat the association after a reboot with the access point offline for 10 minutes. | (a) record whether the device associates (R28); (b) and (c) the handshake finishes without a watchdog reboot and the free heap stays above your own threshold; record the handshake time. |

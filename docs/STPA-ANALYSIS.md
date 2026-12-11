@@ -15,7 +15,7 @@ state that leads to a loss, and constrains those.
 | Reviewed by | Nobody yet. STPA is meant to be done by a team of security, operations and domain people; this is a **first iteration for that team to correct**. |
 | Verified on hardware | No. Every statement about device behaviour is either read from the code or marked as unverified. Mitigations are verified by host unit tests where they are pure logic and by hardware acceptance tests (HAT) otherwise. |
 | Scope | The firmware (BLE provisioning, Wi-Fi, telemetry, local reset button and indicator), its stored data, and the pipeline that builds it. The access point, the collector, the time source, phones and BLE client apps, and any equipment the device might later be attached to are **environment**. |
-| Output | Losses, hazards, constraints, a control structure, 40 unsafe control actions (UCAs), 11 loss scenarios and the changes that 0.5.0 made because of them. |
+| Output | Losses, hazards, constraints, a control structure, 56 unsafe control actions (UCAs), 15 loss scenarios and the changes that 0.5.0 and 0.6.0 made because of them (0.6.0: enterprise Wi-Fi). |
 | Re-run when | a controller or control action is added or changed (a new BLE characteristic, a new button function, OTA updates), the BLE layer is replaced, the device is attached to anything that moves or switches something, or an incident or near miss occurs. |
 
 How to read the ID scheme: `L-n` loss, `H-n` hazard, `SC-n` system-level constraint, `UCA-c.n` unsafe control
@@ -35,7 +35,7 @@ person at the device resets it.
 
 | ID | Loss | Stakeholder |
 |----|------|-------------|
-| L-1 | Disclosure of the Wi-Fi credentials | network owner |
+| L-1 | Disclosure of the Wi-Fi credentials (the passphrase, or the enterprise private key and its passphrase) | network owner |
 | L-2 | The device acts for someone else: it is on a network, or reports to an endpoint, that the owner did not choose | network owner, data owner |
 | L-3 | The device cannot do its job: it cannot be commissioned, does not run, or cannot be recovered | operator |
 | L-4 | Telemetry delivered to the owner's collector is false, or telemetry is disclosed | data owner |
@@ -144,6 +144,11 @@ risk was reviewed and left, with the residual risk that records it.
 | UCA-1.3 | CA-1 | P | The client configures over a link that is encrypted but not authenticated (Just Works) | H-1 | REQ-SEC-004, REQ-SEC-011 (link check in the profile), REQ-SEC-012; HAT-1, HAT-2 |
 | UCA-1.4 | CA-2 | ST | The client disconnects after staging and before committing, so the values are lost | H-9 | REQ-PROV-011 (status shows what is missing); the loss is intended by REQ-PROV-010; HAT-15 |
 | UCA-1.5 | CA-2 | P | The client writes values larger or malformed beyond what the device can store | H-5 | REQ-PROV-004, REQ-PROV-001..003; HAT-3 |
+| UCA-1.6 | CA-2 | P | The client uploads enterprise credentials that are weaker than the policy: P-256 or RSA keys, SHA-256 signatures, a key protected with AES-128 or HMAC-SHA-256, or an unencrypted key | H-3, H-4 | REQ-ENT-001, REQ-ENT-002 (refused at the commit with a named reason); HAT-23 |
+| UCA-1.7 | CA-2 | P | A chunk of the chain or key is uploaded twice, lost or out of order, which corrupts the credentials | H-5, H-9 | REQ-PROV-014 (validated as a whole; the status names the problem; an empty write clears the value); HAT-23 |
+| UCA-1.8 | CA-3 | P | The client commits a wrong key passphrase, or a key that does not belong to the leaf certificate, which the device cannot detect | H-5 | **Accepted**: REQ-ENT-002 (checked off-device by `scripts/check_enterprise_credentials.py`); only a factory reset recovers (R-27); HAT-22 |
+| UCA-1.9 | CA-2 | P | The client sends the private key and its passphrase over a BLE link whose cryptography (P-256, AES-128) is weaker than the credentials | H-4 | **Accepted**: REQ-ENT-003 and R-16 (CNSA gap G2); provision in a controlled place; R-29 |
+| UCA-1.10 | CA-2 | P | The client stages a Wi-Fi passphrase together with an enterprise mode, or enterprise material with a personal mode (the mode write was forgotten) | H-3, H-9 | REQ-PROV-013 (`credential-mix` in the status and at the commit); HAT-23 |
 
 ### C2 Provisioning controller
 
@@ -159,6 +164,10 @@ risk was reviewed and left, with the residual risk that records it.
 | UCA-2.8 | CA-4 | P | Stores a value that later makes the device fail to start | H-5 | REQ-PROV-004, REQ-PROV-006 (invalid stored data gives `fault`, not a crash) |
 | UCA-2.9 | CA-5 | NP | After a reboot, does not recognise a committed device and reopens provisioning | H-2 | REQ-PROV-006, REQ-PROV-009; HAT-11 |
 | UCA-2.10 | CA-4 | P | Allows a configuration value to be read back over BLE | H-4 | REQ-GATT-001 (only status is readable); validator checks the contract |
+| UCA-2.11 | CA-5 | P | Commits enterprise credentials of the wrong shape: a mix, missing parts, a chain of one certificate | H-3, H-5 | REQ-PROV-013, REQ-ENT-001, REQ-ENT-002 |
+| UCA-2.12 | CA-5 | P | Persists the key and its passphrase in plaintext NVS | H-4 | **Accepted**: REQ-ENT-003 and R-29 (flash and NVS encryption before field use) |
+| UCA-2.13 | CA-5 | P | A key left over from an interrupted earlier commit makes the read-back, or the next boot, see a mixed configuration | H-5 | REQ-PROV-012 (keys that do not belong to the mode are removed before the marker is written); REQ-PROV-006 (mixed stored values are faulted); HAT-4 |
+| UCA-2.14 | CA-4 | P | The commit callback overflows the 6 KiB NimBLE host stack while reading the stored chain and key back | H-5 | REQ-ENT-003 (blobs are read into heap buffers, never into stack arrays); HAT-20 |
 
 ### C3 Connectivity controller (main loop)
 
@@ -177,6 +186,11 @@ risk was reviewed and left, with the residual risk that records it.
 | UCA-3.11 | CA-12 | P | Publishes a status that does not match the real state | H-9 | REQ-STA-001, REQ-PROV-011 |
 | UCA-3.12 | CA-12 | P | Writes secrets (passphrase, URL tokens, passkey) to the log | H-4 | REQ-SEC-001 (redaction; passkey on the console only) |
 | UCA-3.13 | CA-11 | ST | A blocked Wi-Fi connect or POST keeps the loop from doing anything else for many seconds | H-5, H-9 | Bounded timeouts; reset and indicator moved to their own task (REQ-SEC-014); **Accepted** for status freshness (R-24) |
+| UCA-3.14 | CA-9 | P | Starts enterprise Wi-Fi without validating the RADIUS server because no CA was installed | H-3 | REQ-ENT-001 (at least two certificates), REQ-ENT-004 (every certificate after the leaf is a trust anchor); HAT-21 |
+| UCA-3.15 | CA-9 | P | In `wpa3-enterprise` mode accepts a WPA2-Enterprise access point | H-3 | REQ-ENT-004, REQ-SEC-002; HAT-21 (unverified, R-31) |
+| UCA-3.16 | CA-9 | P | Accepts an expired or not-yet-valid RADIUS server certificate because there is no trusted time before the association | H-3 | **Accepted**: R-28; HAT-24 |
+| UCA-3.17 | CA-9 | ST | The software P-384 handshake starves the idle task and the task watchdog reboots the device in a loop | H-5 | REQ-ENT-004 (watchdog timeout raised to 20 s); R-31; HAT-24 |
+| UCA-3.18 | CA-9 | P | Hands the credentials to the supplicant again on every start retry and leaks a copy each time until the heap is exhausted | H-5 | REQ-ENT-004 (configured and enabled once per boot); HAT-24 |
 
 ### C4 Local HMI controller
 
@@ -199,6 +213,8 @@ risk was reviewed and left, with the residual risk that records it.
 | UCA-5.3 | CA-15 | NP | Does not notice that a security setting never reached the generated `sdkconfig` | H-1, H-4 | REQ-BLD-004 (required, forbidden and advisory tiers) |
 | UCA-5.4 | CA-15 | P | Ships a dependency with a known vulnerability | H-7 | REQ-BLD-001 (`cargo-audit`, locked versions) |
 | UCA-5.5 | CA-15 | TW | Replaces the BLE layer or another security-relevant component without re-verifying it | H-1, H-5 | REQ-BLD-005 (replaceable adapter, cut-over gates), HAT-9, HAT-19; R-22 |
+| UCA-5.6 | CA-15 | NP | Does not notice that the host build is broken because the build script needs a feature that only the ESP target switches on | H-7 | REQ-BLD-007 (the validator checks the `espidf` feature; the host-tests job builds it) |
+| UCA-5.7 | CA-15 | P | Ships stale files or secrets: copies of old tests at the repository root, a private key in a source file | H-7, H-4 | REQ-BLD-008 (validator hygiene checks) |
 
 ## 5. Step 4 - loss scenarios
 
@@ -218,6 +234,10 @@ algorithm, feedback, actuator, communication), and what stops it.
 | LS-9 | UCA-3.4 | The advertisement carries a 12-character name and a 128-bit UUID, which together need 32 of the 31 bytes a legacy payload has. *Algorithm:* the `esp32-nimble` adapter keeps the original combined payload. | The raw adapter splits them (UUID in the advertisement, name in the scan response); HAT-18 shows what a scanner sees for each adapter. **Unverified for the default adapter** (R-21). |
 | LS-10 | UCA-4.6 | 0.4.0 drove GPIO4, which pin guides list as a strapping pin (and a JTAG pin). A load or probe on it can change the boot configuration. | The indicator moved to GPIO10, and a unit test keeps it out of the strapping, JTAG, USB and flash pin sets (REQ-HMI-002). The pin lists come from third-party guides and should be checked against the ESP32-C6 datasheet. |
 | LS-11 | UCA-3.1, UCA-3.2 | A client is connected when the commit locks the device. *Algorithm:* 0.4.0 stopped advertising at the next 5 s cycle and left the connection alone. | Decision every 500 ms; the raw adapter terminates the connection, and every later write is refused anyway (REQ-SEC-009, REQ-PROV-009). The `esp32-nimble` adapter cannot terminate it (R-21). |
+| LS-12 | UCA-1.7 | A BLE client times out on a write of the chain and repeats it; the first write had arrived, so the chunk is appended twice. *Process model:* the client treats a write as idempotent. *Algorithm:* chunks are appended. *Feedback:* nothing says the chain is corrupt until it is complete. | The status shows `unprovisioned:invalid:pem-format` once the data is complete, an empty write clears the value, and the corrected upload reaches `ready`; the commit refuses a corrupt chain and stores nothing (REQ-PROV-014, REQ-ENT-001). |
+| LS-13 | UCA-1.8 | The operator enters the passphrase of an older key. The device cannot decrypt, so it stores the values and locks; the association never succeeds and the status stays `connecting`. *Feedback:* nothing on the device distinguishes this from an unreachable access point. | `scripts/check_enterprise_credentials.py` decrypts the key and compares it with the leaf certificate before the upload (REQ-ENT-002); otherwise only a factory reset recovers (accepted, R-27; HAT-22 records what the log shows). |
+| LS-14 | UCA-3.14, UCA-3.15 | An attacker runs an access point and a RADIUS server for the same SSID. If the device did not validate the server certificate, or accepted a WPA2-Enterprise access point in `wpa3-enterprise` mode, it would present its client certificate to the attacker. | The chain must contain an issuing CA, which is always installed as trust anchor; WPA3-Enterprise 192-bit requires protected management frames and Suite-B ciphers (REQ-ENT-001, REQ-ENT-004). Unverified until HAT-21 (R-31); the expiry of the server certificate is not checked (R-28). |
+| LS-15 | UCA-3.17, UCA-3.18, UCA-2.14 | The EAP-TLS handshake runs P-384 in software next to the BLE stack: the idle task is starved (default watchdog 5 s), the start is retried every cycle and leaks a copy of the credentials, and the commit callback reads a 6 KB chain back into a stack array of a 6 KiB task. | Watchdog raised to 20 s, supplicant set-up once per boot, heap buffers for the blobs (REQ-ENT-003, REQ-ENT-004); the real timing and heap are measured by HAT-20 and HAT-24 (R-31). |
 
 ## 6. What changed because of this analysis
 
@@ -235,6 +255,12 @@ algorithm, feedback, actuator, communication), and what stops it.
 | 10 | LS-10 | indicator on a non-strapping pin | REQ-HMI-002 | `req_hmi_002_*`; HAT-17 |
 | 11 | UCA-5.1, UCA-5.2 | artifact labelling; experimental adapter built but never uploaded | REQ-BLD-005, REQ-BLD-006 | `validate_contracts.py` |
 | 12 | UCA-5.5 | BLE layer moved behind a tested profile and a one-file adapter | REQ-GATT-001..003, REQ-BLD-005 | `req_gatt_*`; HAT-19 |
+| 13 | LS-12, UCA-1.7 | chunked upload semantics (append, empty write clears), whole-value validation at the commit | REQ-PROV-014 | req_prov_014_*; HAT-23 |
+| 14 | UCA-1.6, UCA-2.11 | P-384 / ECDSA-SHA-384 chain rules and PBES2 AES-256 key rules, each refusal named | REQ-ENT-001, REQ-ENT-002 | req_ent_001_*, req_ent_002_*; HAT-23 |
+| 15 | UCA-1.8, LS-13 | off-device pre-flight check of the passphrase and the key/certificate match | REQ-ENT-002 | `scripts/check_enterprise_credentials.py` (the validator keeps its rules in step); HAT-22 |
+| 16 | UCA-1.10 | credentials must match the mode (`credential-mix`) | REQ-PROV-013 | req_prov_013_*, req_sta_001_*; HAT-23 |
+| 17 | UCA-3.14 to UCA-3.18, UCA-2.14, UCA-2.13 | trust anchors, Suite-B and PMF, watchdog, set-up once per boot, heap buffers, stale keys removed before the marker | REQ-ENT-003, REQ-ENT-004, REQ-PROV-012 | req_ent_003_*, req_ent_004_*; HAT-21, HAT-24 |
+| 18 | UCA-5.6, UCA-5.7 | `embuild` `espidf` feature check, stray root files, private-key armour | REQ-BLD-007, REQ-BLD-008 | `validate_contracts.py` |
 
 ### The BLE-layer decision seen as a control problem
 
@@ -259,6 +285,11 @@ its evidence and the cut-over gates are in [BLE-LAYER.md](BLE-LAYER.md).
 | Read-back goes through the NVS API | Cannot see faults the API hides | R-23 |
 | Status freshness during a blocking call | Bounded by the 10 s timeout | R-24 |
 | This analysis has had no review | Needs a team workshop | R-18 |
+| Wrong key passphrase or mismatched key cannot be detected on the device | Needs decrypting the key; checked off-device instead | R-27 |
+| RADIUS server certificate validity not enforced | No trusted time before the association | R-28 |
+| Key and passphrase stored together in plaintext NVS | Needed for every reconnect; flash and NVS encryption closes it | R-29 |
+| Trust anchors are the issuers in the client chain | No server-CA characteristic; the owner decides (ENTERPRISE-WIFI.md section 9) | R-30 |
+| The whole enterprise path is unverified | Never compiled or run | R-31 |
 
 ## 8. References
 

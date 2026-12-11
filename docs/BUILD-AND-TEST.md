@@ -16,7 +16,7 @@ ESP-IDF version and locked crate versions listed here match the repository.
 | `esp-idf-hal` | **0.47.0** | 0.48.0 (23 Nov 2026) | Same. |
 | `esp32-nimble` | **0.13.0** | 0.13.0 (18 Sep 2026) | Latest. Depends on `esp-idf-svc ^0.53.0`. |
 | `embedded-svc` | 0.29.0 | 0.29.0 (9 Mar 2026) | Latest. |
-| `embuild` (build script) | 0.33.7 | 0.33.7 (20 Oct 2026) | Latest. |
+| `embuild` (build script) | 0.33.7 | 0.33.7 (20 Oct 2026) | Latest. Its `espidf` feature is enabled explicitly (see the E0433 row in the troubleshooting table). |
 | `ldproxy` | 0.3.5 | 0.3.5 (16 Jul 2026) | Pinned in `build.yml`. |
 | `espflash` | 4.7.0 | 4.7.0 (29 Oct 2026) | Pinned in `build.yml`; needs Rust 1.95 or newer to compile from source. |
 | `cargo-audit` | 0.23.0 | 0.23.0 (10 Nov 2026) | Pinned in `build.yml`. |
@@ -124,12 +124,14 @@ Linux, macOS and Windows. The ESP-IDF crates are target-specific dependencies an
 |------|--------|
 | `tests/provisioning_validation.rs` | SSID, passphrase, Wi-Fi mode and URL validation |
 | `tests/provisioning_lifecycle.rs` | staging, commit, write-once lock, loading from storage, staged values dying with the connection, commit readiness, read-back match, wipe, redaction |
-| `tests/gatt_profile.rs` | BLE profile: access rules, link security, ATT error mapping, commit flow, UUID parsing |
+| `tests/gatt_profile.rs` | BLE profile: access rules, link security, ATT error mapping, commit flow, UUID parsing, enterprise upload through the profile |
+| `tests/enterprise_credentials.rs` | PEM and base64 strictness, DER certificate and key checks against real OpenSSL output, truncation and corruption sweeps, identity and passphrase rules |
+| `tests/enterprise_provisioning.rs` | enterprise modes, chunked upload, credential mix, persistence round trip, locking, redaction, trust anchors |
 | `tests/resilience.rs` | pairing lock-out and reconnect back-off |
 | `tests/factory_reset.rs` | button-hold timer, including the 100 ms HMI sampling rate |
 | `tests/telemetry_and_status.rs` | status strings, indicator pattern, security selection, payload, redaction, posting policy |
 | `tests/contract_consistency.rs` | Rust constants versus the JSON contracts, ATT codes, indicator pin |
-| `tests/common/mod.rs` | synthetic fixtures only |
+| `tests/common/mod.rs`, `tests/common/pki.rs` | synthetic fixtures only; `pki.rs` holds a throw-away OpenSSL-generated P-384 hierarchy and the negative cases (private-key armour is assembled at run time) |
 
 Rules: no `#[cfg(test)]` modules in `src/` (CI fails if one appears); every test is named
 `req_<area>_<nnn>_<behaviour>` and listed in [REQUIREMENTS-TRACEABILITY.md](REQUIREMENTS-TRACEABILITY.md);
@@ -213,6 +215,7 @@ Aligned with, not certified against:
 | ESP-IDF install or Python virtual-environment step fails | A system Python newer than the ESP-IDF release supports (do not use `ubuntu-latest`); or a network issue. Set `ESP_IDF_TOOLS_INSTALL_DIR` to a persistent location. |
 | `sdkconfig lacks required setting` / `forbidden setting` in CI | The setting did not reach the build, or a forbidden one is on: a renamed Kconfig symbol or an ESP-IDF version change. Fix `sdkconfig.defaults` for that ESP-IDF version. |
 | Rust errors in `src/ble_wrapper.rs`, `src/ble_idf.rs` or `src/platform.rs` | These API uses could not be compiled here; the exact identifiers are listed in [BLE-LAYER.md](BLE-LAYER.md#identifiers-to-check-first-when-a-build-fails). Adjust that one file; the rules are in the library crate and do not depend on them. A `Send`/`Sync` error on `BleContext` means `EspNvsPartition` is not shareable between threads: wrap it in `Arc<Mutex<..>>` inside `BleContext`. |
+| `error[E0433]: cannot find 'espidf' in 'embuild'` in `build.rs` on a host build (`cargo test`, `cargo clippy`) | The build script is compiled for the host, where esp-idf-sys is not in the graph and does not enable embuild's `espidf` feature. `[build-dependencies] embuild = { version = "0.33", features = ["espidf"] }` fixes it (0.6.0). The validator fails if the feature is missing (REQ-BLD-007). |
 | Host tests try to build ESP-IDF | A `--target` for the ESP target was passed to `cargo test`; remove it. |
 | Device boots into ROM download mode after a factory reset | The BOOT button was still held at restart. Release it when the console says so (GPIO9 low at reset selects download mode). |
 
@@ -232,8 +235,16 @@ default adapter `BLEConnDesc::encrypted()`/`authenticated()`, `AuthReq::Mitm`/`S
 test files were checked by reading and against a Python model of the logic, **not compiled**: expect the first
 `cargo test` to report a few type or import errors that are quick to fix.
 
-The Python model (`model3`, kept out of the package) covers the new lifecycle, GATT-profile, pairing-guard,
-back-off, status and indicator logic with the same vectors the Rust tests assert, in both feature modes.
+The Python models (kept out of the package) cover the lifecycle, GATT-profile, pairing-guard, back-off, status and
+indicator logic and, new in 0.6.0, the PEM / base64 / DER credential validators, which were run against real OpenSSL
+output (a P-384 hierarchy and 20 negative cases) before the Rust was written; `scripts/check_enterprise_credentials.py`
+shares that logic and was run on good and bad credential sets. The Rust is a translation of the models and was
+**not compiled**: expect a few type errors on the first `cargo test`.
+
+Additionally unverified in 0.6.0: the enterprise supplicant calls and their length conventions, the three Wi-Fi
+enterprise Kconfig symbols, `ClientConfiguration::pmf_cfg` / `PmfConfiguration::Capable { required }` of the `embedded-svc`
+0.29 wrapper, `EspNvs::set_raw` / `get_raw` / `remove` as inherent methods taking `&self`, and the behaviour of the
+whole path on hardware ([ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md), R31).
 
 ## Sources (read 11 Dec 2026)
 
@@ -246,4 +257,8 @@ back-off, status and indicator logic with the same vectors the Rust tests assert
 - Tools: <https://lib.rs/crates/ldproxy>, <https://crates.io/crates/espflash>, <https://docs.rs/crate/cargo-audit/latest>, <https://lib.rs/crates/embuild>
 - Actions: <https://github.com/actions/checkout/releases>, <https://github.com/actions/upload-artifact/releases>, <https://github.com/actions/cache>
 - Cryptography and Wi-Fi sources: see [CNSA-ALIGNMENT.md](CNSA-ALIGNMENT.md#sources)
+- Note (checked 2026-12-11): the `esp-rs/esp-idf-svc` repository was archived on 19 Sep 2026 and is "now developed in the esp-rs/esp-idf monorepo, together with
+  esp-idf-sys and esp-idf-hal" (<https://github.com/esp-rs/esp-idf-svc>). Releases still come from crates.io, which is what Dependabot and this
+  project track; issues and pull requests belong in the monorepo.
+- Enterprise Wi-Fi sources: [ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md#10-sources-read-2026-12-11)
 - BLE layer sources: see [BLE-LAYER.md](BLE-LAYER.md#sources-read-2026-12-11); STPA sources: [STPA-ANALYSIS.md](STPA-ANALYSIS.md#8-references)

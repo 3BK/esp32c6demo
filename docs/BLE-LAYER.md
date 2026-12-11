@@ -56,6 +56,9 @@ flowchart LR
     FW --> CTX
 ```
 
+The profile now registers **ten** characteristics (0.6.0 added the enterprise identity, chain, key and key passphrase); the raw adapter
+reads their UUIDs from the profile and the default adapter lists them in `ble_wrapper.rs` (the validator checks both against the contract).
+
 `BleTransport` is the only interface `firmware.rs` uses: `set_status`, `advertising(on)`, `rotate_passkey`,
 `disconnect_all`. Adding a third adapter means implementing it and registering the same `Characteristic::ALL`.
 

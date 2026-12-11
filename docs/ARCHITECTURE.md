@@ -14,7 +14,7 @@ flowchart LR
         PROV["Provisioning<br/>(stage, commit, lock)"]
         GRD["Pairing guard"]
         NVS[("NVS<br/>app_cfg")]
-        WIFI["Wi-Fi station<br/>WPA3 or WPA2"]
+        WIFI["Wi-Fi station<br/>WPA3 / WPA2 personal<br/>or enterprise (EAP-TLS)"]
         SNTP["SNTP"]
         HTTP["HTTPS client"]
         WRK["Worker task<br/>(tick every 2 s)"]
@@ -28,7 +28,8 @@ flowchart LR
         SNTP --> HTTP
         HMI -- "factory reset" --> NVS
     end
-    WIFI -- "WPA3 or WPA2 (committed)" --> AP["Access point"]
+    WIFI -- "committed mode" --> AP["Access point"]
+    AP -. "EAP-TLS (enterprise modes)" .-> RADIUS["RADIUS server"]
     HTTP -- "HTTPS, TLS 1.2/1.3<br/>cert validation" --> Collector["Telemetry collector<br/>(CNSA TLS policy)"]
     SNTP -- "NTP" --> NTP["Time source"]
     Dev -. "UART console<br/>(passkey, logs)" .-> Operator["Operator"]
@@ -41,7 +42,7 @@ stateDiagram-v2
     [*] --> Unprovisioned: boot, no commit marker
     [*] --> Locked: boot, marker and valid values
     [*] --> Faulted: boot, marker but invalid values
-    Unprovisioned --> Unprovisioned: stage SSID / passphrase / mode / URL (RAM only)
+    Unprovisioned --> Unprovisioned: stage SSID / mode / credentials / URL (RAM only; chain and key in chunks)
     Unprovisioned --> Unprovisioned: connection starts or ends (staged values discarded)
     Unprovisioned --> Locked: commit (validate all, persist, read back, marker last)
     Unprovisioned --> Unprovisioned: commit fails (incomplete, invalid, flash error)
@@ -63,10 +64,20 @@ Rules enforced by `Provisioning` (library crate, unit tested):
 
 | Layer | Files | Rule |
 |-------|-------|------|
-| Pure logic (library) | `src/lib.rs`, `config.rs`, `contract.rs`, `gatt.rs`, `guard.rs`, `status.rs`, `telemetry.rs`, `reset.rs` | No ESP-IDF types, `#![forbid(unsafe_code)]`, no logging, fully unit tested on the host. |
+| Pure logic (library) | `src/lib.rs`, `config.rs`, `contract.rs`, `enterprise.rs`, `pem.rs`, `der.rs`, `gatt.rs`, `guard.rs`, `status.rs`, `telemetry.rs`, `reset.rs` | No ESP-IDF types, `#![forbid(unsafe_code)]`, no logging, fully unit tested on the host. |
 | BLE adapters (binary) | `src/ble_common.rs`, `ble_wrapper.rs`, `ble_idf.rs` | Register `Characteristic::ALL`, forward every event to `BleContext`; no rules of their own. Exactly one adapter is compiled in. |
 | Firmware wiring (binary) | `src/main.rs`, `firmware.rs`, `storage.rs`, `platform.rs` | Only compiled for `target_os = "espidf"`; call the library for every decision. `unsafe` only in `platform.rs` and `ble_idf.rs`, each block with a `SAFETY:` comment (CI checks). |
 | Verification | `tests/` | Integration-style unit tests against the library's public API. |
+
+### Enterprise credentials
+
+`enterprise.rs` validates the identity, the certificate chain and the encrypted key; `pem.rs` and `der.rs` are the strict
+PEM / base64 reader and a minimal DER reader it uses (no crypto or X.509 crate, so the lock file is unchanged). `config.rs` holds
+`EnterpriseCredentials` inside `DeviceConfig` and the staging rules: the chain and key are uploaded as appended chunks, an
+empty write clears, nothing is judged until the commit, and a Wi-Fi passphrase and enterprise material may not be staged
+together. `platform.rs` hands the credentials to the supplicant (`esp_eap_client_*`, unsafe, with `SAFETY:` comments) and
+`firmware::start_wifi` chooses the authentication method. Details, limits and the unverified parts:
+[ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md).
 
 ### The BLE layer
 
@@ -161,6 +172,12 @@ sequenceDiagram
 | One BLE connection at a time | Staging and commit cannot interleave between two clients. |
 | BLE rules in a tested profile, adapters thin | The BLE library can be replaced without re-deriving the rules (STPA UCA-5.5). |
 | WPA3 by default, WPA2 only by explicit choice, threshold = the chosen mode | Prevents silent downgrade; keeps compatibility possible. Neither is CNSA; see CNSA-ALIGNMENT. |
+| Enterprise credentials follow the same stage, commit, lock lifecycle | No new way to change a deployed device; one set of rules to review (STPA UCA-2.1). |
+| `wpa3-enterprise` is the 192-bit mode | P-384 credentials and the CNSA direction; the one CNSA-aligned Wi-Fi mode (gap G1). |
+| Chain and key uploaded as appended chunks, validated as a whole at the commit | An attribute holds at most 512 bytes; a partial upload cannot be judged. |
+| Own minimal DER reader, no X.509 crate | No new dependency; bounded, panic-free parsing of untrusted input; tested with real OpenSSL output. |
+| Blobs read into heap buffers | The commit runs on the 6 KiB NimBLE host stack. |
+| The key's passphrase and its match to the certificate are checked off-device | The device never decrypts the key; `scripts/check_enterprise_credentials.py` does (R27). |
 | BLE advertising only while unprovisioned and not locked out; configuration characteristics write-only | Smallest possible exposure window and no read-back of the target or credentials. |
 | Wi-Fi driver not given the NVS partition | Avoids a second plaintext copy of the passphrase written by the driver (the effect on RF calibration storage was not verified). |
 | GPIO through the ESP-IDF C API, indicator on GPIO10 | `PinDriver::input` differs between `esp-idf-hal` releases; GPIO4 is listed as a strapping pin. |
@@ -175,5 +192,6 @@ sequenceDiagram
 
 BLE: [`contracts/ble-provisioning-contract.json`](../contracts/ble-provisioning-contract.json).
 Telemetry and collector TLS policy: [`contracts/http-telemetry-contract.json`](../contracts/http-telemetry-contract.json).
-NVS namespace `app_cfg`, keys `wifi_ssid`, `wifi_pass`, `wifi_mode`, `telem_url`, `prov_done` (plaintext unless
-flash/NVS encryption is enabled).
+NVS namespace `app_cfg`, keys `wifi_ssid`, `wifi_pass`, `wifi_mode`, `telem_url`, `prov_done`, and for the enterprise modes
+`wifi_ident`, `ent_chain`, `ent_key`, `ent_kpass` (plaintext unless flash/NVS encryption is enabled; a personal
+configuration has no enterprise keys and the reverse).

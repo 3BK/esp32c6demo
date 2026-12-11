@@ -129,10 +129,34 @@ STAMP/STPA analysis; revise the package to minimise losses. The loss-oriented fi
 | F-74 | Low | `build.yml` | Artifacts of pull-request builds were named like releases (LS-8, UCA-5.1). | Artifact named with the commit; `BUILD-INFO.txt` states the event; documented rule (REQ-BLD-006). |
 | F-75 | Low | `build.yml` | The sdkconfig check did not guard the BLE bond setting or the connection limit. | `BT_NIMBLE_NVS_PERSIST` forbidden, `BT_NIMBLE_MAX_CONNECTIONS=1` advisory. |
 
+## Review of 0.5.0 and the enterprise Wi-Fi request (resulting in 0.6.0)
+
+Requests: review and update; let the user request WPA2-Enterprise or WPA3-Enterprise at first use and load a P-384
+PEM chain, a P-384 PKCS#8 PEM key and its passphrase once, with any change needing a reset; fix the build error
+`cannot find espidf in embuild`. The 0.5.0 archive that was reviewed is the one uploaded after the CI run.
+
+| ID | Sev | File | Finding | Resolution (0.6.0) |
+|----|-----|------|---------|--------------------|
+| F-76 | High | `Cargo.toml` | The build script calls `embuild::espidf::sysenv::output()`, which exists only with embuild's `espidf` feature. Build scripts are compiled for the host, where esp-idf-sys (the crate that normally switches the feature on) is not in the graph, so every host `cargo test` and `cargo clippy` failed with E0433 (CI run 48813903479). The host-tests job, and therefore the firmware job that needs it, could never pass. **Introduced in 0.1.0 and hidden until the first CI run.** | `embuild = { version = "0.33", features = ["espidf"] }`; the validator fails without the feature (REQ-BLD-007); troubleshooting row in BUILD-AND-TEST. |
+| F-77 | Low | repository root | The 0.5.0 archive contained five Rust files at the root (`contract_consistency.rs`, `factory_reset.rs`, `provisioning_lifecycle.rs`, `provisioning_validation.rs`, `telemetry_and_status.rs`): stale 0.4.0 copies of tests that belong in `tests/`. Cargo ignores them, so nothing failed, but they are dead and misleading, and an earlier zip overlay had already left a stale `tests/config_updates.rs` behind. | Removed from the package; delete them in the repository (`git rm`); the validator rejects any root Rust file except `build.rs` (REQ-BLD-008). |
+| F-78 | Medium | `src/contract.rs` | **self-found while extending the modes:** the NVS read buffer for the mode was 8 bytes, too small for `wpa3-enterprise` (15 characters plus the terminator). Reading it back would have failed and every enterprise commit would have been undone by the read-back check. | 16 bytes; the validator checks that the buffer holds the longest mode name. |
+| F-79 | Medium | `src/storage.rs` | **self-found:** `read_all` filled fixed arrays on the stack. With a 6 KB chain and a 2 KB key the commit callback (`persist_config`, on the 6 KiB NimBLE host task stack) would overflow its stack. | Strings and blobs are read into heap buffers (REQ-ENT-003, UCA-2.14). |
+| F-80 | Medium | `src/storage.rs` | **self-found:** `persist_config` never removed keys. A leftover `wifi_pass` from an interrupted personal attempt would make an enterprise read-back (and a later boot) see a mixed configuration and fault, or the reverse. | Keys that do not belong to the committed mode are removed before the marker is written (UCA-2.13). |
+| F-81 | Medium | `src/config.rs` | A mode could only mean a passphrase: `DeviceConfig` had no place for enterprise credentials, `missing_fields` and `prepare_commit` assumed a password, and `from_stored` could not represent them. | `EnterpriseCredentials`, mode-dependent required fields, a credential-mix rule, `StoredValues` / `from_stored_values` (the personal `from_stored` and `stored_matches` remain as wrappers). REQ-PROV-013, REQ-PROV-014. |
+| F-82 | Medium | new `pem.rs`, `der.rs`, `enterprise.rs` | **new attack surface:** untrusted multi-kilobyte PEM and DER now reach a parser. | Strict PEM and base64, a bounded DER reader that returns `None` instead of panicking (truncation and byte-flip sweeps in the tests), size caps, only P-384 / ECDSA-SHA-384 and PBES2 AES-256 accepted (REQ-ENT-001, REQ-ENT-002). |
+| F-83 | Medium | `src/platform.rs`, `src/firmware.rs` | The supplicant keeps pointers to the credentials and `start_wifi` is retried every cycle on failure, so a naive implementation leaks a copy each time. | Set-up and enable are done once per boot; the buffers are intentionally leaked once (UCA-3.18). |
+| F-84 | Medium | `sdkconfig.defaults` | Software P-384 handshakes can starve the idle task longer than the default 5 s task watchdog (ESP-IDF's enterprise example warns about large certificates). | `CONFIG_ESP_TASK_WDT_TIMEOUT_S=20`; to be measured (HAT-20, HAT-24). |
+| F-85 | Medium | gap | The device cannot detect a wrong key passphrase or a key that does not belong to the certificate, and the write-once rule makes that costly. | `scripts/check_enterprise_credentials.py` (decrypts, compares, verifies signatures and validity; run on good and bad sets) (R27). |
+| F-86 | Low | `src/ble_wrapper.rs` | Four new characteristics need UUID literals (the `uuid128!` macro needs literals). | Added; the validator compares them with the contract and `contract.rs`. |
+| F-87 | Info | docs | `esp-rs/esp-idf-svc` was archived on 19 Sep 2026 and moved into the `esp-rs/esp-idf` monorepo. | Noted in BUILD-AND-TEST; releases still come from crates.io. |
+| F-88 | Info | docs | Not verified: the supplicant call sequence and its length conventions, the Kconfig symbol names, `PmfConfiguration` in the wrapper, `EspNvs::set_raw`, device mbedTLS support for PBES2/SHA-384/AES-256 keys, the WPA3-Enterprise behaviour of the `WPA2Enterprise` threshold. | Listed in ENTERPRISE-WIFI.md section 8 and R31; HAT-20 to HAT-24. |
+
 ## Not changed, owner decision needed
 
-- **WPA3-Enterprise 192-bit** (the CNSA-aligned Wi-Fi mode): needs certificate provisioning and an enterprise
-  access point (G1).
+- **WPA3-Enterprise 192-bit** (the CNSA-aligned Wi-Fi mode): built in 0.6.0 (`wpa3-enterprise`) but never run; it needs an
+  enterprise access point and a RADIUS server (G1, HAT-20, HAT-21). Open questions in ENTERPRISE-WIFI.md section 9: 192-bit
+  versus 128-bit WPA3-Enterprise, the origin of the RADIUS trust anchor (R30), the extra identity field, the PBKDF2
+  iteration floor.
 - **Custom CA bundle** with a P-384 CA, **mutual TLS**, **pinned suites** on the device (G3, G4, R5).
 - **Secure Boot v2 (RSA-3072), flash and NVS encryption, debug lock-down**: irreversible eFuse decisions.
 - **Application-layer protection of the passphrase over BLE** (G2) or a wired provisioning bench.
@@ -142,5 +166,6 @@ STAMP/STPA analysis; revise the package to minimise losses. The loss-oriented fi
   then switch the default; bump `esp-idf-svc` as a separate change afterwards.
 - **STPA review:** a workshop with security, operations and the device owner (R18).
 - **Typos at commit** (R25), **artifact signing** (R26) and **redirect behaviour** (R20) need decisions or tests.
+- **Enterprise credentials at rest** (R29): enable flash and NVS encryption before any field use; **server certificate validity** (R28) needs a trusted time source.
 - **Dependency review:** `Cargo.lock` is unchanged apart from the package version; `cargo-audit` runs in CI but was
   not run during this review.
