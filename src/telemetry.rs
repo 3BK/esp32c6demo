@@ -33,7 +33,11 @@ pub fn redact_url(url: &str) -> String {
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let suffix = if authority_end < rest.len() { "/..." } else { "" };
+    let suffix = if authority_end < rest.len() {
+        "/..."
+    } else {
+        ""
+    };
     format!("{scheme}://{host}{suffix}")
 }
 
