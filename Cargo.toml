@@ -1,6 +1,6 @@
 [package]
 name = "esp32c6-freertos-demo"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 resolver = "3"
@@ -12,6 +12,10 @@ default = []
 # LAB ONLY: also permits open Wi-Fi networks and plain-HTTP telemetry URLs.
 # Never enable for release builds (CI builds default features only).
 insecure-lab = []
+# EXPERIMENTAL: use ESP-IDF's NimBLE host directly (src/ble_idf.rs) instead of the esp32-nimble
+# crate (src/ble_wrapper.rs, the default). Needs no BLE crate, so it is not tied to the
+# esp-idf-svc line esp32-nimble requires. Not compiled or run by its author; see docs/BLE-LAYER.md.
+ble-idf = []
 
 [lints.rust]
 unsafe_code = "deny"

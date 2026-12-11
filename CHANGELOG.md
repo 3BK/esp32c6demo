@@ -2,6 +2,40 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.5.0] - 2026-12-11
+
+STPA-driven hardening and a replaceable BLE layer. **Breaking:** BLE contract 2.0.0 -> 3.0.0 (status values, ATT
+error codes, staged values discarded on reconnect, no bonding), telemetry contract 1.2.0 -> 1.3.0, indicator moved
+from GPIO4 to GPIO10. Devices committed with 0.4.x stay locked. Findings F-57 to F-75 in
+[docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md); analysis in [docs/STPA-ANALYSIS.md](docs/STPA-ANALYSIS.md).
+
+### Added
+- `docs/STPA-ANALYSIS.md`: STAMP/STPA analysis (7 losses, 9 hazards, 9 constraints, control structure, 40 unsafe control actions, 11 loss scenarios, traceability).
+- `docs/BLE-LAYER.md`: the BLE-layer decision, evidence, adapter differences, unverified identifiers and a gated cut-over.
+- `src/gatt.rs`: transport-neutral GATT profile (`Characteristic`, `LinkSecurity`, `AttError`, `handle_write`, `parse_uuid128_le`).
+- `src/guard.rs`: `PairingGuard` (lock-out) and `Backoff` (reconnect).
+- `src/ble_common.rs`, `src/ble_wrapper.rs`, `src/ble_idf.rs`, `src/storage.rs`, `src/platform.rs` (replacing the BLE, NVS and `unsafe` code that was inside `firmware.rs`).
+- Cargo feature `ble-idf` (experimental raw NimBLE adapter); CI builds it but never uploads it.
+- Requirements REQ-PROV-010 to -012, REQ-SEC-010 to -014, REQ-GATT-001 to -003, REQ-HMI-001, -002, REQ-REL-001, REQ-BLD-005, -006, REQ-STPA-001; hardware tests HAT-13 to HAT-19; risks R18 to R26.
+- 47 new unit tests (107 in total, was 60): `tests/gatt_profile.rs` (14), `tests/resilience.rs` (12), and new cases in the lifecycle (+10), status (+4), reset (+2) and contract (+5) tests.
+
+### Changed
+- Staged values are discarded whenever a BLE connection starts or ends (REQ-PROV-010).
+- The status shows commit readiness: `unprovisioned:ready`, `unprovisioned:missing:<fields>`, `unprovisioned:invalid:<reason>`.
+- Rejected writes return ATT errors that say why (codes 3, 5, 13, 15, 128 to 142).
+- Persisting is verified by read-back before the lock; the marker is removed on a mismatch.
+- Pairing is not bonded and nothing is persisted by the BLE stack (`CONFIG_BT_NIMBLE_NVS_PERSIST=n`, one connection at a time).
+- Pairing lock-out: 5 failed sessions, then 60 s without advertising, doubling to 15 min, passkey rotated.
+- Factory reset: sampled by a dedicated 100 ms task, serialised with a commit, wipes RAM and stops Wi-Fi.
+- Wi-Fi reconnect uses exponential back-off (5 s to 5 min).
+- Advertising and status are decided every 500 ms (was 5 s).
+- GPIO through the ESP-IDF C API; indicator on GPIO10 blinks by state.
+- `Cargo.toml`/`Cargo.lock` root version 0.5.0; `build.yml` firmware job is a matrix; artifact named with the commit; `scripts/validate_contracts.py` checks the new contract fields, STPA traceability and the `unsafe` boundary.
+- Documentation updated throughout; the `nimble-rs` description in BUILD-AND-TEST was corrected.
+
+### Removed
+- `firmware.rs` code for BLE, NVS and `unsafe` (moved), `Provisioning`-independent status formatting (`format_device_status`).
+
 ## [0.4.0] - 2026-12-11
 
 Write-once provisioning, WPA3/WPA2 selection and CNSA alignment. **Breaking:** BLE contract 1.1.0 -> 2.0.0.
