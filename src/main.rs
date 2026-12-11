@@ -159,7 +159,8 @@ fn publish_ble_status(status_char: &SharedStatusChar, status_msg: &str, last_sta
         return;
     }
 
-    if let Ok(mut ch) = status_char.lock() {
+    {
+        let mut ch = status_char.lock();
         ch.set_value(status_msg.as_bytes());
         ch.notify();
         *last_status = status_msg.to_string();
@@ -188,7 +189,7 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
     // 1. SSID characteristic (Write)
     {
         let state = Arc::clone(&config_state);
-        let mut ssid_char = service
+        let ssid_char = service
             .lock()
             .create_characteristic(uuid128!(SSID_CHAR_UUID), NimbleProperties::WRITE);
         ssid_char
@@ -212,7 +213,7 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
     // 2. Password characteristic (Write)
     {
         let state = Arc::clone(&config_state);
-        let mut pass_char = service
+        let pass_char = service
             .lock()
             .create_characteristic(uuid128!(PASS_CHAR_UUID), NimbleProperties::WRITE);
         pass_char
@@ -240,7 +241,7 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
             .lock()
             .map(|c| c.telemetry_url.clone())
             .unwrap_or_default();
-        let mut url_char = service.lock().create_characteristic(
+        let url_char = service.lock().create_characteristic(
             uuid128!(URL_CHAR_UUID),
             NimbleProperties::READ | NimbleProperties::WRITE,
         );
