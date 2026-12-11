@@ -91,6 +91,7 @@ jobs:
           source "$HOME/export-esp.sh"
           rustc --version
           rustup toolchain list
+          env | grep -E 'RUST|ESP|IDF|CARGO' || true
           cargo +nightly build \
             -Z build-std=std,panic_abort \
             --target riscv32imac-esp-espidf \
