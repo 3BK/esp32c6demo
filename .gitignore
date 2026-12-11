@@ -1,6 +1,24 @@
+# Build output
 /target
 .embuild
+dist/
+
+# Generated ESP-IDF configuration
 sdkconfig
 sdkconfig.old
+
+# Backups, coverage, editors, OS
 *.bak
-dist/
+*.lcov
+/coverage/
+.vscode/
+.idea/
+.DS_Store
+
+# Never commit secrets or key material
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
