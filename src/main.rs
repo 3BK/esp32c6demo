@@ -136,7 +136,10 @@ fn load_or_init_config(nvs_partition: EspNvsPartition<NvsDefault>) -> Result<Run
     })
 }
 
-fn save_config_to_nvs(nvs_partition: &EspNvsPartition<NvsDefault>, cfg: &RuntimeConfig) -> Result<()> {
+fn save_config_to_nvs(
+    nvs_partition: &EspNvsPartition<NvsDefault>,
+    cfg: &RuntimeConfig,
+) -> Result<()> {
     let mut nvs = EspNvs::new(nvs_partition.clone(), NVS_NAMESPACE, true)?;
     nvs.set_str(KEY_WIFI_SSID, &cfg.ssid)?;
     nvs.set_str(KEY_WIFI_PASS, &cfg.password)?;
@@ -186,20 +189,22 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
         let mut ssid_char = service
             .lock()
             .create_characteristic(uuid128!(SSID_CHAR_UUID), NimbleProperties::WRITE);
-        ssid_char.lock().on_write(move |args| match core::str::from_utf8(args.recv_data()) {
-            Ok(val) => {
-                let trimmed = normalize_ssid(val);
-                if let Ok(mut cfg) = state.lock() {
-                    cfg.ssid = trimmed;
-                    cfg.revision = cfg.revision.wrapping_add(1);
-                    cfg.dirty = true;
-                    log::info!("BLE updated Wi-Fi SSID (rev {})", cfg.revision);
+        ssid_char
+            .lock()
+            .on_write(move |args| match core::str::from_utf8(args.recv_data()) {
+                Ok(val) => {
+                    let trimmed = normalize_ssid(val);
+                    if let Ok(mut cfg) = state.lock() {
+                        cfg.ssid = trimmed;
+                        cfg.revision = cfg.revision.wrapping_add(1);
+                        cfg.dirty = true;
+                        log::info!("BLE updated Wi-Fi SSID (rev {})", cfg.revision);
+                    }
                 }
-            }
-            Err(_) => {
-                log::warn!("BLE SSID write was not valid UTF-8");
-            }
-        });
+                Err(_) => {
+                    log::warn!("BLE SSID write was not valid UTF-8");
+                }
+            });
     }
 
     // 2. Password characteristic (Write)
@@ -208,20 +213,22 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
         let mut pass_char = service
             .lock()
             .create_characteristic(uuid128!(PASS_CHAR_UUID), NimbleProperties::WRITE);
-        pass_char.lock().on_write(move |args| match core::str::from_utf8(args.recv_data()) {
-            Ok(val) => {
-                let password = normalize_password(val);
-                if let Ok(mut cfg) = state.lock() {
-                    cfg.password = password;
-                    cfg.revision = cfg.revision.wrapping_add(1);
-                    cfg.dirty = true;
-                    log::info!("BLE updated Wi-Fi password (rev {})", cfg.revision);
+        pass_char
+            .lock()
+            .on_write(move |args| match core::str::from_utf8(args.recv_data()) {
+                Ok(val) => {
+                    let password = normalize_password(val);
+                    if let Ok(mut cfg) = state.lock() {
+                        cfg.password = password;
+                        cfg.revision = cfg.revision.wrapping_add(1);
+                        cfg.dirty = true;
+                        log::info!("BLE updated Wi-Fi password (rev {})", cfg.revision);
+                    }
                 }
-            }
-            Err(_) => {
-                log::warn!("BLE password write was not valid UTF-8");
-            }
-        });
+                Err(_) => {
+                    log::warn!("BLE password write was not valid UTF-8");
+                }
+            });
     }
 
     // 3. Telemetry URL characteristic (Read + Write)
@@ -236,20 +243,25 @@ fn start_ble_provisioning(config_state: Arc<Mutex<RuntimeConfig>>) -> Result<Sha
             NimbleProperties::READ | NimbleProperties::WRITE,
         );
         url_char.lock().set_value(initial_url.as_bytes());
-        url_char.lock().on_write(move |args| match core::str::from_utf8(args.recv_data()) {
-            Ok(val) => {
-                let trimmed = normalize_telemetry_url(val);
-                if let Ok(mut cfg) = state.lock() {
-                    cfg.telemetry_url = trimmed.clone();
-                    cfg.revision = cfg.revision.wrapping_add(1);
-                    cfg.dirty = true;
-                    log::info!("BLE updated telemetry URL to {trimmed} (rev {})", cfg.revision);
+        url_char
+            .lock()
+            .on_write(move |args| match core::str::from_utf8(args.recv_data()) {
+                Ok(val) => {
+                    let trimmed = normalize_telemetry_url(val);
+                    if let Ok(mut cfg) = state.lock() {
+                        cfg.telemetry_url = trimmed.clone();
+                        cfg.revision = cfg.revision.wrapping_add(1);
+                        cfg.dirty = true;
+                        log::info!(
+                            "BLE updated telemetry URL to {trimmed} (rev {})",
+                            cfg.revision
+                        );
+                    }
                 }
-            }
-            Err(_) => {
-                log::warn!("BLE telemetry URL write was not valid UTF-8");
-            }
-        });
+                Err(_) => {
+                    log::warn!("BLE telemetry URL write was not valid UTF-8");
+                }
+            });
     }
 
     // 4. Wi-Fi Status characteristic (Read + Notify)
@@ -449,7 +461,11 @@ fn main() -> Result<()> {
         })?;
 
     let mut wifi = BlockingWifi::wrap(
-        EspWifi::new(peripherals.modem, sys_loop.clone(), Some(nvs_partition.clone()))?,
+        EspWifi::new(
+            peripherals.modem,
+            sys_loop.clone(),
+            Some(nvs_partition.clone()),
+        )?,
         sys_loop,
     )?;
 
@@ -510,7 +526,9 @@ mod tests {
         assert_eq!(normalize_ssid("  MyNetwork \r\n"), "MyNetwork");
         assert_eq!(normalize_password("s3cr3t! \r\n"), "s3cr3t! ");
         assert_eq!(
-            normalize_telemetry_url("  [http://192.168.1.50:8080/telemetry](http://192.168.1.50:8080/telemetry)\n"),
+            normalize_telemetry_url(
+                "  [http://192.168.1.50:8080/telemetry](http://192.168.1.50:8080/telemetry)\n"
+            ),
             "[http://192.168.1.50:8080/telemetry](http://192.168.1.50:8080/telemetry)"
         );
     }
@@ -524,10 +542,7 @@ mod tests {
     #[test]
     fn test_format_wifi_status_states() {
         assert_eq!(format_wifi_status(false, "", None), "disconnected");
-        assert_eq!(
-            format_wifi_status(false, "LabAP", None),
-            "connecting:LabAP"
-        );
+        assert_eq!(format_wifi_status(false, "LabAP", None), "connecting:LabAP");
         assert_eq!(
             format_wifi_status(true, "LabAP", Some("192.168.1.42")),
             "connected:192.168.1.42"
