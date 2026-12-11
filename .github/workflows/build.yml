@@ -75,9 +75,11 @@ jobs:
             libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@nightly-2026-09-15
+
+        uses: dtolnay/rust-toolchain@master
         with:
-          components: rust-src
+         toolchain: nightly-2026-11-01
+         components: rust-src
 
       - name: Install espup, espflash, and ESP32-C6 toolchain
         run: |
@@ -92,7 +94,7 @@ jobs:
           rustc --version
           rustup toolchain list
           env | grep -E 'RUST|ESP|IDF|CARGO' || true
-          cargo +nightly-2026-09-15 build \
+          cargo +nightly-2026-11-01 build \
             -Z build-std=std,panic_abort \
             --target riscv32imac-esp-espidf \
             --release
