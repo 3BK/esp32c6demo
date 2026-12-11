@@ -91,7 +91,10 @@ jobs:
           source "$HOME/export-esp.sh"
           rustc --version
           rustup toolchain list
-          cargo build --target riscv32imac-esp-espidf --release
+          cargo +nightly build \
+            -Z build-std=std,panic_abort \
+            --target riscv32imac-esp-espidf \
+            --release
 
           mkdir -p dist
           ELF_PATH="target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo"
