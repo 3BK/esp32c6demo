@@ -5,6 +5,14 @@
 #![allow(dead_code)]
 
 use esp32c6_freertos_demo::config::{ConfigField, Provisioning};
+use esp32c6_freertos_demo::gatt::LinkSecurity;
+
+/// An encrypted, authenticated link with a 128-bit key (LE Secure Connections).
+pub const SECURE: LinkSecurity = LinkSecurity {
+    encrypted: true,
+    authenticated: true,
+    key_size: 16,
+};
 
 pub const SSID: &str = "lab-ap";
 pub const HTTPS_URL: &str = "https://telemetry.example.test/ingest";
