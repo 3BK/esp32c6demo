@@ -1,0 +1,23 @@
+{
+  "$schema": "[https://json-schema.org/draft/2020-12/schema](https://json-schema.org/draft/2020-12/schema)",
+  "title": "ESP32-C6 Telemetry POST Payload",
+  "contractVersion": "1.0.0",
+  "transport": {
+    "method": "POST",
+    "contentType": "application/json",
+    "requiresContentLength": true
+  },
+  "type": "object",
+  "required": ["device", "tick"],
+  "additionalProperties": false,
+  "properties": {
+    "device": {
+      "type": "string",
+      "const": "esp32c6-devkitc-1-n8"
+    },
+    "tick": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

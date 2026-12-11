@@ -1,0 +1,111 @@
+name: Build ESP32-C6 Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-esp32c6:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate firmware contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+
+          ble_path = Path("contracts/ble-provisioning-contract.json")
+          telem_path = Path("contracts/http-telemetry-contract.json")
+
+          assert ble_path.is_file(), f"Missing {ble_path}"
+          assert telem_path.is_file(), f"Missing {telem_path}"
+
+          ble = json.loads(ble_path.read_text(encoding="utf-8"))
+          assert ble.get("advertisedName") == "ESP32C6-PROV"
+          assert ble.get("serviceUuid") == "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
+
+          nvs = ble.get("nvsPersistence", {})
+          assert nvs.get("namespace") == "app_cfg"
+          assert nvs.get("keys") == {
+              "ssid": "wifi_ssid",
+              "password": "wifi_pass",
+              "telemetryUrl": "telem_url",
+          }
+
+          chars = ble.get("characteristics", [])
+          by_name = {c.get("name"): c for c in chars}
+          assert set(by_name.keys()) == {
+              "wifi_ssid",
+              "wifi_password",
+              "telemetry_url",
+              "wifi_status",
+          }
+          assert by_name["wifi_ssid"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26a8"
+          assert by_name["wifi_password"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26a9"
+          assert by_name["telemetry_url"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26aa"
+          assert by_name["wifi_status"].get("uuid") == "beb5483e-36e1-4688-b7f5-ea07361b26ab"
+
+          telem = json.loads(telem_path.read_text(encoding="utf-8"))
+          transport = telem.get("transport", {})
+          assert transport.get("method") == "POST"
+          assert transport.get("contentType") == "application/json"
+          assert transport.get("requiresContentLength") is True
+          assert telem.get("required") == ["device", "tick"]
+          assert telem.get("additionalProperties") is False
+          assert telem.get("properties", {}).get("device", {}).get("const") == "esp32c6-devkitc-1-n8"
+          assert telem.get("properties", {}).get("tick", {}).get("type") == "integer"
+
+          print("Contract validation passed: BLE provisioning and HTTP telemetry contracts.")
+          EOF
+
+      - name: Install ESP-IDF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git wget flex bison gperf python3 python3-pip python3-venv \
+            cmake ninja-build ccache libffi-dev libssl-dev dfu-util \
+            libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+
+      - name: Install espup, espflash, and ESP32-C6 toolchain
+        run: |
+          cargo install espup espflash --locked
+          espup install --targets esp32c6 --log-level info
+
+      - name: Build firmware and generate flash images for ESP32-C6
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$HOME/export-esp.sh"
+          cargo build --target riscv32imac-esp-espidf --release
+
+          mkdir -p dist
+          ELF_PATH="target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo"
+          APP_BIN_PATH="dist/esp32c6-freertos-demo-app.bin"
+          MERGED_BIN_PATH="dist/esp32c6-freertos-demo-merged-0x0.bin"
+
+          cp "$ELF_PATH" "dist/esp32c6-freertos-demo.elf"
+          espflash save-image --chip esp32c6 --flash-size 8mb "$ELF_PATH" "$APP_BIN_PATH"
+          espflash save-image --merge --chip esp32c6 --flash-size 8mb "$ELF_PATH" "$MERGED_BIN_PATH"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32c6-freertos-demo-firmware
+          path: dist/
+          retention-days: 14

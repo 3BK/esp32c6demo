@@ -1,0 +1,48 @@
+{
+  "contractVersion": "1.0.0",
+  "targetDevice": "esp32c6-devkitc-1-n8",
+  "advertisedName": "ESP32C6-PROV",
+  "serviceUuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b",
+  "nvsPersistence": {
+    "namespace": "app_cfg",
+    "keys": {
+      "ssid": "wifi_ssid",
+      "password": "wifi_pass",
+      "telemetryUrl": "telem_url"
+    }
+  },
+  "characteristics": [
+    {
+      "name": "wifi_ssid",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26a8",
+      "properties": ["WRITE"],
+      "encoding": "utf-8",
+      "normalization": "trim_whitespace"
+    },
+    {
+      "name": "wifi_password",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26a9",
+      "properties": ["WRITE"],
+      "encoding": "utf-8",
+      "normalization": "trim_crlf_only"
+    },
+    {
+      "name": "telemetry_url",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26aa",
+      "properties": ["READ", "WRITE"],
+      "encoding": "utf-8",
+      "normalization": "trim_whitespace"
+    },
+    {
+      "name": "wifi_status",
+      "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ab",
+      "properties": ["READ", "NOTIFY"],
+      "encoding": "utf-8",
+      "allowedValues": [
+        "disconnected",
+        "connecting:<ssid>",
+        "connected:<ipv4>"
+      ]
+    }
+  ]
+}
