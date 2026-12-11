@@ -1,6 +1,6 @@
-//! Unit tests: the factory-reset button-hold timer (REQ-SEC-008).
+//! Unit tests: the factory-reset button-hold timer (REQ-SEC-008, REQ-SEC-014).
 
-use esp32c6_freertos_demo::contract::{RESET_HOLD_MS, RESET_HOLD_STEP_MAX_MS};
+use esp32c6_freertos_demo::contract::{HMI_PERIOD_MS, RESET_HOLD_MS, RESET_HOLD_STEP_MAX_MS};
 use esp32c6_freertos_demo::reset::HoldTimer;
 
 #[test]
@@ -53,4 +53,36 @@ fn req_sec_008_the_contract_threshold_is_a_deliberate_long_press() {
         }
     }
     assert_eq!(fired_at, Some(RESET_HOLD_MS));
+}
+
+#[test]
+fn req_sec_014_the_hmi_sampling_period_reaches_the_threshold_in_ten_seconds() {
+    // The dedicated HMI task samples every HMI_PERIOD_MS, far below the per-sample credit cap, so
+    // a real 10 s hold is counted in full.
+    assert!(HMI_PERIOD_MS <= RESET_HOLD_STEP_MAX_MS);
+    let mut timer = HoldTimer::new(RESET_HOLD_MS);
+    let samples = RESET_HOLD_MS / HMI_PERIOD_MS;
+    let mut fired_at = None;
+    for sample in 1..=samples + 5 {
+        if timer.update(true, HMI_PERIOD_MS) {
+            fired_at = Some(sample);
+            break;
+        }
+    }
+    assert_eq!(fired_at, Some(samples));
+}
+
+#[test]
+fn req_sec_014_a_blocked_main_loop_is_not_in_the_sampling_path() {
+    // Had the button been sampled by a loop that stalls for 10 s per iteration (a telemetry
+    // timeout), the per-sample cap would credit 1 s per sample and a 10 s hold would need 100 s.
+    let mut timer = HoldTimer::new(RESET_HOLD_MS);
+    let mut fired = false;
+    for _ in 0..10 {
+        fired |= timer.update(true, 10_000);
+    }
+    assert!(fired, "ten capped samples credit exactly 10 s");
+    let mut slow = HoldTimer::new(RESET_HOLD_MS);
+    assert!(!slow.update(true, 10_000));
+    assert_eq!(slow.held_ms(), RESET_HOLD_STEP_MAX_MS);
 }

@@ -1,12 +1,12 @@
 //! Unit tests: the write-once provisioning lifecycle
-//! (REQ-PROV-004 to REQ-PROV-009, REQ-SEC-001).
+//! (REQ-PROV-004 to REQ-PROV-012, REQ-SEC-001, REQ-SEC-013).
 
 mod common;
 
 use common::{hex_psk, locked, passphrase, stage_all, HTTPS_URL, SSID};
 use esp32c6_freertos_demo::config::{
-    is_commit_command, CommitError, ConfigError, ConfigField, Provisioning, ProvisioningState,
-    UpdateOutcome, WifiMode,
+    is_commit_command, stored_matches, CommitError, CommitReadiness, ConfigError, ConfigField,
+    Provisioning, ProvisioningState, UpdateOutcome, WifiMode,
 };
 use esp32c6_freertos_demo::contract::MAX_WRITE_BYTES;
 
@@ -372,4 +372,169 @@ fn req_sec_001_debug_output_redacts_secrets() {
     assert!(!committed.contains("abc123"), "{committed}");
     assert!(committed.contains("<redacted>"), "{committed}");
     assert!(committed.contains("https://telemetry.example.test/..."), "{committed}");
+}
+
+// --- Staged values do not survive a connection change (REQ-PROV-010) ----------------------------
+
+#[test]
+fn req_prov_010_clear_staged_discards_everything_before_commit() {
+    let mut provisioning = Provisioning::new();
+    stage_all(&mut provisioning);
+    assert!(provisioning.clear_staged());
+    assert_eq!(
+        provisioning.missing_fields(),
+        vec![ConfigField::Ssid, ConfigField::Password, ConfigField::TelemetryUrl]
+    );
+    // Nothing left to clear the second time.
+    assert!(!provisioning.clear_staged());
+    assert_eq!(
+        provisioning.commit(|_| Ok::<(), ()>(())),
+        Err(CommitError::Rejected(ConfigError::Incomplete))
+    );
+}
+
+#[test]
+fn req_prov_010_clear_staged_has_no_effect_once_locked() {
+    let mut provisioning = locked();
+    let before = provisioning.clone();
+    assert!(!provisioning.clear_staged());
+    assert_eq!(provisioning, before);
+    assert_eq!(provisioning.state(), ProvisioningState::Locked);
+}
+
+#[test]
+fn req_prov_010_a_commit_after_reconnecting_needs_fresh_values() {
+    let mut provisioning = Provisioning::new();
+    stage_all(&mut provisioning);
+    // The client disconnects; a different client connects and writes only the SSID.
+    assert!(provisioning.clear_staged());
+    assert_eq!(
+        provisioning.stage(ConfigField::Ssid, SSID.as_bytes()),
+        Ok(UpdateOutcome::Changed)
+    );
+    assert_eq!(provisioning.prepare_commit(), Err(ConfigError::Incomplete));
+}
+
+// --- Commit readiness is visible before committing (REQ-PROV-011) ---------------------------------
+
+#[test]
+fn req_prov_011_readiness_tracks_the_staged_values() {
+    let mut provisioning = Provisioning::new();
+    assert_eq!(
+        provisioning.readiness(),
+        CommitReadiness::Missing(vec![
+            ConfigField::Ssid,
+            ConfigField::Password,
+            ConfigField::TelemetryUrl
+        ])
+    );
+    stage_all(&mut provisioning);
+    assert_eq!(provisioning.readiness(), CommitReadiness::Ready);
+}
+
+#[test]
+fn req_prov_011_readiness_reports_inconsistent_values() {
+    let mut provisioning = Provisioning::new();
+    stage_all(&mut provisioning);
+    assert_eq!(
+        provisioning.stage(ConfigField::Password, hex_psk().as_bytes()),
+        Ok(UpdateOutcome::Changed)
+    );
+    assert_eq!(
+        provisioning.readiness(),
+        CommitReadiness::Invalid(ConfigError::Wpa3Passphrase)
+    );
+    assert_eq!(
+        provisioning.stage(ConfigField::Mode, b"wpa2"),
+        Ok(UpdateOutcome::Changed)
+    );
+    assert_eq!(provisioning.readiness(), CommitReadiness::Ready);
+}
+
+#[test]
+fn req_prov_011_readiness_is_closed_once_locked_or_faulted() {
+    assert_eq!(locked().readiness(), CommitReadiness::Closed);
+    let faulted = Provisioning::from_stored(true, None, None, None, None);
+    assert_eq!(faulted.readiness(), CommitReadiness::Closed);
+}
+
+// --- Persisting is verified before locking (REQ-PROV-012) -----------------------------------------
+
+#[test]
+fn req_prov_012_stored_values_match_only_when_identical() {
+    let provisioning = locked();
+    let Some(config) = provisioning.config() else {
+        panic!("a committed device must have a configuration");
+    };
+    let password = passphrase(12);
+    assert!(stored_matches(
+        config,
+        Some(SSID),
+        Some(password.as_str()),
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
+    let other_password = passphrase(13);
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        Some(other_password.as_str()),
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
+    assert!(!stored_matches(
+        config,
+        Some(SSID),
+        Some(password.as_str()),
+        Some("wpa2"),
+        Some(HTTPS_URL)
+    ));
+    assert!(!stored_matches(
+        config,
+        Some("other-ap"),
+        Some(password.as_str()),
+        Some("wpa3"),
+        Some(HTTPS_URL)
+    ));
+}
+
+#[test]
+fn req_prov_012_missing_or_invalid_stored_values_never_match() {
+    let provisioning = locked();
+    let Some(config) = provisioning.config() else {
+        panic!("a committed device must have a configuration");
+    };
+    let password = passphrase(12);
+    assert!(!stored_matches(config, None, Some(password.as_str()), Some("wpa3"), Some(HTTPS_URL)));
+    assert!(!stored_matches(config, Some(SSID), None, Some("wpa3"), Some(HTTPS_URL)));
+    assert!(!stored_matches(config, Some(SSID), Some(password.as_str()), None, Some(HTTPS_URL)));
+    assert!(!stored_matches(config, Some(SSID), Some(password.as_str()), Some("wpa3"), None));
+    assert!(!stored_matches(config, Some(SSID), Some("short"), Some("wpa3"), Some(HTTPS_URL)));
+}
+
+// --- Factory reset of the in-memory state (REQ-SEC-013) ---------------------------------------------
+
+#[test]
+fn req_sec_013_wipe_returns_a_locked_device_to_unprovisioned() {
+    let mut provisioning = locked();
+    provisioning.wipe();
+    assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
+    assert!(provisioning.config().is_none());
+    // After a wipe the device can be provisioned again.
+    stage_all(&mut provisioning);
+    assert!(provisioning.commit(|_| Ok::<(), ()>(())).is_ok());
+    assert_eq!(provisioning.state(), ProvisioningState::Locked);
+}
+
+#[test]
+fn req_sec_013_wipe_clears_staged_values_and_a_faulted_state() {
+    let mut provisioning = Provisioning::new();
+    stage_all(&mut provisioning);
+    provisioning.wipe();
+    assert_eq!(provisioning.missing_fields().len(), 3);
+
+    let mut faulted = Provisioning::from_stored(true, None, None, None, None);
+    assert_eq!(faulted.state(), ProvisioningState::Faulted);
+    faulted.wipe();
+    assert_eq!(faulted.state(), ProvisioningState::Unprovisioned);
 }
