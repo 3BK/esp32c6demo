@@ -45,6 +45,8 @@ Verification methods: **T** = automated unit test on the build host (`tests/`),
 
 | ID | Requirement | Implementation | Verification |
 |----|-------------|----------------|--------------|
-| REQ-BLD-001 | Builds are reproducible: pinned nightly, pinned ESP-IDF, pinned tools, `--locked` dependencies, checksums and a build record for every artifact. | `rust-toolchain.toml`, `.cargo/config.toml`, `build.yml` | C |
+| REQ-BLD-001 | Builds are reproducible: pinned stable Rust, pinned ESP-IDF, pinned tools and runner image, `--locked` dependencies, checksums and a build record (toolchain, ESP-IDF, features) for every artifact. | `rust-toolchain.toml`, `.cargo/config.toml`, `build.yml` | C: `validate_contracts.py` |
 | REQ-BLD-002 | Unit tests live under `tests/`, not in production sources; `insecure-lab` is never enabled for the release build. | repository layout | C: `validate_contracts.py` hygiene check |
+| REQ-BLD-003 | The dependency set resolves to one `esp-idf-sys`, `esp-idf-hal` and `esp-idf-svc`; the versions used are documented with the reason for any newer release not being used; the stable-toolchain exception (`RUSTC_BOOTSTRAP`) is confined to the firmware build step. | `Cargo.toml`, `Cargo.lock`, `docs/BUILD-AND-TEST.md`, `build.yml` | C: `validate_contracts.py` |
+| REQ-BLD-004 | The generated `sdkconfig` contains the security-relevant settings (Secure Connections only, certificate bundle, newlib); the build fails otherwise. | `sdkconfig.defaults`, `build.yml` | C: CI step; H: HAT-2, HAT-9 |
 | REQ-OPS-001 | Provisioning, factory reset and incident steps are documented. | [OPERATIONS.md](OPERATIONS.md) | I |

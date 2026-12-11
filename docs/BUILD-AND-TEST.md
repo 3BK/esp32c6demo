@@ -1,43 +1,118 @@
 # Build and test
 
-## Pinned toolchain and tools
+## Version baseline (checked 2026-12-11)
 
-| Item | Pin | Where | Note |
-|------|-----|-------|------|
-| Rust | `nightly-2026-09-05` | `rust-toolchain.toml`, `RUST_TOOLCHAIN` in `build.yml` | Carried over from the original workflow. `riscv32imac-esp-espidf` is a Tier-3 target and needs nightly with `rust-src`. |
-| ESP-IDF | `v5.5.5` | `.cargo/config.toml` (`ESP_IDF_VERSION`) | Chosen from the versions the esp-rs template and CI currently list as stable. Unpinned, `esp-idf-sys` picks its own default and builds drift. |
-| `ldproxy` | `0.3.5` | `build.yml` | Linker proxy required by `esp-idf-sys`/`embuild`. |
-| `espflash` | `4.7.0` | `build.yml` | Builds the flash images (needs rustc 1.95 or newer to compile from source). |
-| `cargo-audit` | `0.23.0` | `build.yml` | RustSec advisory check of `Cargo.lock`. |
-| GitHub Actions | `actions/checkout@v7`, `actions/cache@v5`, `actions/upload-artifact@v7`, `dtolnay/rust-toolchain@master` | `build.yml` | Tracked by Dependabot. Pin to full commit SHAs for stricter supply-chain control (see below). |
+"Latest stable" was applied to every component **that can coexist**. Where the latest release cannot
+be used, the reason is in the last column. `scripts/validate_contracts.py` checks that the toolchain,
+ESP-IDF version and locked crate versions listed here match the repository.
 
-`ldproxy`, `espflash` and `cargo-audit` are installed from the temp directory in CI so the repository's
-`rust-toolchain.toml` does not apply to them.
+| Component | Used | Latest found | Why / note |
+|-----------|------|--------------|------------|
+| Rust (stable) | **1.100.1** | 1.100.1 (27 Nov 2026) | Pinned in `rust-toolchain.toml` and `RUST_TOOLCHAIN` in `build.yml`. 1.101 is due 24 Dec 2026. Rust edition 2024. |
+| ESP-IDF (includes FreeRTOS and NimBLE) | **v6.0.3** | v6.1.1 (stable, 15 Nov 2026); v6.2-beta1 (pre-release) | The locked `esp-idf-sys` 0.38.1 documents "basic compatibility" with ESP-IDF 6.0; support for 6.1 is documented for the newer `esp-idf-sys` 0.39 line only. Try 6.1.1 with the workflow input or `ESP_IDF_VERSION=v6.1.1` (below). |
+| FreeRTOS | as bundled with ESP-IDF v6.0.3 | n/a | FreeRTOS is not a separate dependency; its kernel version is whatever the pinned ESP-IDF ships (not independently verified here). |
+| `esp-idf-svc` | **0.53.0** | 0.54.2 (26 Nov 2026) | Blocked by `esp32-nimble` (see below). |
+| `esp-idf-sys` | **0.38.1** | 0.39.0 (23 Nov 2026) | Same. |
+| `esp-idf-hal` | **0.47.0** | 0.48.0 (23 Nov 2026) | Same. |
+| `esp32-nimble` | **0.13.0** | 0.13.0 (18 Sep 2026) | Latest. Depends on `esp-idf-svc ^0.53.0`. |
+| `embedded-svc` | 0.29.0 | 0.29.0 (9 Mar 2026) | Latest. |
+| `embuild` (build script) | 0.33.7 | 0.33.7 (20 Oct 2026) | Latest. |
+| `ldproxy` | 0.3.5 | 0.3.5 (16 Jul 2026) | Pinned in `build.yml`. |
+| `espflash` | 4.7.0 | 4.7.0 (29 Oct 2026) | Pinned in `build.yml`; needs Rust 1.95 or newer to compile. |
+| `cargo-audit` | 0.23.0 | 0.23.0 (10 Nov 2026) | Pinned in `build.yml`. |
+| GitHub Actions | `actions/checkout@v7`, `actions/cache@v6`, `actions/upload-artifact@v7` | v7.0.1, v6.1.0, v7.0.2 | Major tags, tracked by Dependabot. |
+| Runner image | `ubuntu-24.04` | `ubuntu-latest` is now 26.04 | Pinned on purpose: the ESP-IDF tooling creates a Python virtual environment from the system `python3`, and a newer system Python than the ESP-IDF release was tested with is a known way to break that step. |
+
+Transitive crates are exactly those in `Cargo.lock` (unchanged from 0.2.0 apart from the root package
+version). Refresh them deliberately with `cargo update` and review the diff; Dependabot proposes updates.
+
+### Why the `esp-idf-svc` 0.54 line is not used yet
+
+`esp32-nimble` 0.13.0, the latest release and the only BLE GATT-server crate this project uses,
+declares `esp-idf-svc = "^0.53.0"`. `esp-idf-svc` 0.54 requires `esp-idf-sys` 0.39, and `esp-idf-sys`
+declares a Cargo `links` key, so Cargo refuses to put 0.38 and 0.39 in one build. The locked set
+(svc 0.53.0, sys 0.38.1, hal 0.47.0, nimble 0.13.0) is therefore the newest one that resolves.
+Dependabot is told to skip the 0.54 line (`.github/dependabot.yml`) and the validator fails if the
+lock ever holds two `esp-idf-*` versions.
+
+To move forward, one of these has to happen; none was attempted here because it cannot be verified
+without a build:
+
+1. `esp32-nimble` publishes a release that accepts `esp-idf-svc` 0.54. Then bump the three `esp-idf-*`
+   entries together, set `ESP_IDF_VERSION` to the newest stable ESP-IDF that `esp-idf-sys` 0.39 supports,
+   run `cargo update`, remove the Dependabot ignore entries.
+2. Replace the BLE layer. `nimble-rs` (sysgrok/nimble-rs) is a newer wrapper from the `esp-idf` maintainers;
+   it is a different API, so `src/firmware.rs` would need a rewrite.
+3. Patch `esp32-nimble` from a Git revision that already supports 0.54, if one exists (not checked).
+
+## The stable toolchain and `RUSTC_BOOTSTRAP`
+
+`riscv32imac-esp-espidf` is a **Tier-3** Rust target: no pre-built `std` exists, so Cargo builds `std`
+from source with `-Zbuild-std`. That Cargo feature is unstable and is rejected by a stable Cargo.
+
+This project builds with **stable Rust 1.100.1** by exporting `RUSTC_BOOTSTRAP=1` for the firmware build
+only (`cargo fw`). The Rust project does not support `RUSTC_BOOTSTRAP` outside building the compiler and
+standard library, so treat this as a deliberate, documented exception:
+
+- It is scoped to one CI step and to the `cargo fw` command you type; host tests, clippy, rustfmt and
+  `cargo-audit` run on plain stable.
+- Everything else (the library crate, tests, edition 2024) uses only stable features.
+- The firmware build records the exception in `BUILD-INFO.txt`.
+- Not verified here: that this exact combination (stable 1.100.1, `RUSTC_BOOTSTRAP=1`, ESP-IDF 6.0.3,
+  the locked crates) builds. The first CI run is the test.
+
+**Fallback if the stable build fails:** use a pinned nightly. Run the workflow manually
+(Actions > Build ESP32-C6 Firmware > Run workflow) with `rust_toolchain` set to a nightly date, or set
+`channel = "nightly-YYYY-MM-DD"` in `rust-toolchain.toml` and `RUST_TOOLCHAIN` in `build.yml`. The previous
+pin, `nightly-2026-09-05`, is a known starting point. Avoid nightlies from 2026-10-08 onward until
+rust-lang/rust#164177 is resolved: it reported an internal compiler error building `std` for this
+target with `esp-idf-svc` 0.53.0 (open when checked, 11 Dec 2026). Check that issue before moving to
+Rust 1.101.
 
 ## Build the firmware
 
 ```bash
-cargo install ldproxy espflash --locked
-cargo build --locked --release
+cargo install ldproxy espflash --locked        # one-time tools
+export RUSTC_BOOTSTRAP=1                       # stable toolchain only; see above
+cargo fw --locked                              # release build for the ESP target
+cargo fw-flash                                 # build, flash and open the monitor
 ```
 
+- `cargo fw`, `cargo fw-dev` and `cargo fw-flash` are aliases in `.cargo/config.toml`. They add the ESP target
+  and `-Zbuild-std=std,panic_abort`.
 - The first build downloads and compiles ESP-IDF through `embuild` into `.embuild/` (10-20 minutes, several GB).
 - `sdkconfig.defaults` is applied automatically; the generated `sdkconfig` is git-ignored.
 - Binary: `target/riscv32imac-esp-espidf/release/esp32c6-freertos-demo`.
-- Flash and monitor: `espflash flash --monitor --chip esp32c6 <binary>` (or `cargo run --release`, which uses the configured runner).
-- Lab build with open Wi-Fi and HTTP allowed: add `--features insecure-lab`. Never publish such a build.
+- Lab build with open Wi-Fi and HTTP allowed: `cargo fw --features insecure-lab`. Never publish such a build.
 
-## Unit tests (host, no hardware)
+### Try a different ESP-IDF version
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu --lib --tests
-cargo test --target x86_64-unknown-linux-gnu --features insecure-lab --lib --tests   # lab policy branches
+ESP_IDF_VERSION=v6.1.1 cargo fw --locked
 ```
 
-Why an explicit `--target`: `.cargo/config.toml` defaults to the ESP-IDF target. The ESP-IDF crates are
-target-specific dependencies and `build.rs` only calls `embuild` for ESP-IDF, so host builds need no
-ESP-IDF toolchain. Because the config enables `build-std`, the host build compiles `std` from `rust-src`
-too, which adds a minute on first use.
+The variable overrides `.cargo/config.toml`. In CI use the `esp_idf_version` input of the manual run.
+After a change, rerun the hardware acceptance tests ([OPERATIONS.md](OPERATIONS.md)): ESP-IDF 6.x changed
+Bluetooth, mbedTLS and libc defaults, and a Kconfig symbol that no longer exists is ignored silently.
+That is why CI checks the generated `sdkconfig` (below).
+
+### C library: newlib, not picolibc
+
+ESP-IDF 6 defaults to picolibc and the Rust `std` target then needs `--cfg espidf_picolibc`. This project
+selects newlib in `sdkconfig.defaults` (`CONFIG_LIBC_NEWLIB=y`), the long-established combination, and CI
+fails if the generated `sdkconfig` does not say so. To use picolibc instead, set `CONFIG_LIBC_PICOLIBC=y`,
+add `"--cfg", "espidf_picolibc"` to the target `rustflags`, and re-test.
+
+## Unit tests (host, no hardware, no ESP toolchain)
+
+```bash
+cargo test --lib --tests
+cargo test --features insecure-lab --lib --tests      # lab policy branches
+```
+
+`.cargo/config.toml` has no default target and no `[unstable]` table, so these commands run unchanged on
+Linux, macOS and Windows. The ESP-IDF crates are target-specific dependencies and `build.rs` only calls
+`embuild` for ESP-IDF.
 
 ### Where tests live and how they are named
 
@@ -50,52 +125,50 @@ too, which adds a minute on first use.
 | `tests/common/mod.rs` | synthetic fixtures only |
 
 Rules: no `#[cfg(test)]` modules in `src/` (CI fails if one appears); every test is named
-`req_<area>_<nnn>_<behaviour>` and listed in
-[REQUIREMENTS-TRACEABILITY.md](REQUIREMENTS-TRACEABILITY.md); fixtures are synthetic (`.test` hosts,
-documentation addresses, generated strings).
+`req_<area>_<nnn>_<behaviour>` and listed in [REQUIREMENTS-TRACEABILITY.md](REQUIREMENTS-TRACEABILITY.md);
+fixtures are synthetic (`.test` hosts, documentation addresses, generated strings).
 
 ### Keeping code-quality scanners quiet
 
-`sonar-project.properties` separates production code from tests (`sonar.sources=src`,
-`sonar.tests=tests`) and excludes tests from duplication analysis. Production code contains no
-hard-coded credentials, IP addresses or cleartext URLs (`validate_contracts.py` enforces this), so
-anything a scanner still reports in `tests/` is test data. The same file is a starting point for other
-scanners; adapt the keys to yours.
-
-Optional coverage for the scanner (not wired into CI):
-`cargo llvm-cov --lib --tests --target x86_64-unknown-linux-gnu --lcov --output-path coverage/lcov.info`.
+`sonar-project.properties` separates production code from tests (`sonar.sources=src`, `sonar.tests=tests`)
+and excludes tests from duplication analysis. Production code contains no hard-coded credentials, IP addresses
+or cleartext URLs (`validate_contracts.py` enforces this), so anything a scanner still reports in `tests/` is
+test data. Adapt the keys to your scanner. Optional coverage (not wired into CI):
+`cargo llvm-cov --lib --tests --lcov --output-path coverage/lcov.info`.
 
 ## CI jobs (`.github/workflows/build.yml`)
 
-Triggers: push to `main`, pull requests, manual dispatch. Permissions: `contents: read` only.
+Triggers: push to `main`, pull requests, manual dispatch (inputs: `esp_idf_version`, `rust_toolchain`).
+Permissions: `contents: read` only. Runner: `ubuntu-24.04`.
 
 | Job | What it does | Blocking |
 |-----|--------------|----------|
-| `contracts` | `scripts/validate_contracts.py`: JSON contracts, Rust constants, lockfile versus manifest, traceability, hygiene rules | yes |
+| `contracts` | `scripts/validate_contracts.py`: contracts, Rust constants, lockfile versus manifest, single `esp-idf-*` versions, toolchain and ESP-IDF pins versus docs, workflow policy, hygiene, traceability | yes |
 | `host-tests` | rustfmt and clippy (advisory), unit tests with default features and with `insecure-lab` | tests: yes |
 | `audit` | `cargo-audit` against `Cargo.lock` | yes |
-| `firmware` | `cargo build --locked --release`, flash images, `Cargo.lock` copy, `BUILD-INFO.txt`, `SHA256SUMS`, artifact upload | yes (needs `contracts` and `host-tests`) |
+| `firmware` | resolves and validates the version inputs, installs the toolchain, caches ESP-IDF and tools, `cargo fw --locked`, **verifies the generated `sdkconfig`**, flash images, checksums, build record, artifact upload | yes (needs `contracts` and `host-tests`) |
 
-Artifact `esp32c6-freertos-demo-firmware` (14 days): `.elf`, `-app.bin`, `-merged-0x0.bin` (flash at
-offset `0x0`), `Cargo.lock`, `BUILD-INFO.txt`, `SHA256SUMS`.
+The `sdkconfig` check fails the build if `CONFIG_BT_NIMBLE_ENABLED=y`, `CONFIG_BT_NIMBLE_SM_SC=y`,
+`# CONFIG_BT_NIMBLE_SM_LEGACY is not set`, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y` or `CONFIG_LIBC_NEWLIB=y`
+is missing, and warns for four further settings. If a future ESP-IDF renames one of these symbols, the
+build fails closed and you decide, instead of silently losing the setting. If CI cannot find the generated
+`sdkconfig`, it warns and continues.
 
-Making rustfmt and clippy blocking: remove `continue-on-error` from those two steps once they pass on
-your runners. They are advisory initially because the package could not be run through them before
-hand-off.
+Artifact `esp32c6-freertos-demo-firmware` (14 days): `.elf`, `-app.bin`, `-merged-0x0.bin` (flash at offset
+`0x0`), `Cargo.lock`, `BUILD-INFO.txt` (commit, toolchain, ESP-IDF version, tools, features), `SHA256SUMS`.
+
+Making rustfmt and clippy blocking: remove `continue-on-error` from those two steps once they pass.
 
 Hardening the pipeline further: replace action tags with full commit SHAs (`gh api repos/OWNER/REPO/commits/TAG --jq .sha`
-for each action, keep the tag in a comment), and keep Dependabot enabled so the SHAs are updated by pull request.
-`dtolnay/rust-toolchain@master` is the documented form for an explicit toolchain input; the alternative is
-to install the toolchain with `rustup toolchain install` in a `run` step.
+for each action, tag kept in a comment) and keep Dependabot enabled so the SHAs are updated by pull request.
 
 ### Object format (SHA-1 or SHA-256 repositories)
 
-The original workflow set `GIT_DEFAULT_HASH: sha256` for the whole job. That variable makes `git init`
-create SHA-256 repositories, which is wrong for checking out an existing SHA-1 repository and unnecessary
-for a SHA-256 one: GitHub added SHA-256 repositories in public preview on 3 December 2026, existing
-repositories stay SHA-1, and `actions/checkout` has handled `git init` for SHA-256 repositories since v6.0.3.
-The variable was removed; the `contracts` job and `BUILD-INFO.txt` record the repository's actual object
-format. Do not assume 40-character commit IDs in scripts.
+The original workflow set `GIT_DEFAULT_HASH: sha256` for the whole job. That variable makes `git init` create
+SHA-256 repositories, which is wrong for checking out an existing SHA-1 repository and unnecessary for a SHA-256
+one: GitHub added SHA-256 repositories in public preview on 3 December 2026 and existing repositories stay SHA-1.
+The variable was removed; the `contracts` job and `BUILD-INFO.txt` record the repository's actual object format.
+Do not assume 40-character commit IDs in scripts.
 
 ## Engineering practices
 
@@ -104,28 +177,46 @@ Aligned with, not certified against:
 | Practice | How it is applied here |
 |----------|------------------------|
 | IEEE/ISO 12207 life cycle | requirements (RTM) -> architecture -> implementation -> verification -> maintenance (CHANGELOG, Dependabot) |
-| IEEE/ISO 29148 requirements | uniquely identified, verifiable requirements with owners and methods in the RTM |
+| IEEE/ISO 29148 requirements | uniquely identified, verifiable requirements with methods in the RTM |
 | ISO/IEC/IEEE 42010 architecture | [ARCHITECTURE.md](ARCHITECTURE.md) with context, behaviour and decisions |
 | IEEE 1012 V&V | unit tests, contract validation, CI gates, hardware acceptance tests |
-| Configuration management (IEEE 828 / ISO 10007) | locked dependencies, pinned toolchain and tools, checksums and build record per artifact |
+| Configuration management (IEEE 828 / ISO 10007) | locked dependencies, pinned toolchain, ESP-IDF and tools, checksums and build record per artifact |
 | IEEE 1028 reviews | pull request template with a security and traceability checklist |
 
 ## Troubleshooting
 
 | Symptom | Likely cause and fix |
 |---------|----------------------|
-| `error: the lock file needs to be updated but --locked was passed` | `Cargo.toml` changed without `Cargo.lock`. Run `cargo update -w`, commit the lock file; `validate_contracts.py` also reports version drift. |
-| `linker ldproxy not found` | `cargo install ldproxy --locked`, and make sure `~/.cargo/bin` is on `PATH`. |
-| `can't find crate for std` / build-std errors | The pinned nightly is not installed or lacks `rust-src`: `rustup toolchain install nightly-2026-09-05 -c rust-src`. Newer `rustup` no longer installs the toolchain named in `rust-toolchain.toml` implicitly. |
-| ESP-IDF download or clone fails | Network or proxy; re-run, or set `ESP_IDF_TOOLS_INSTALL_DIR` to a persistent location. |
-| Host tests try to build ESP-IDF | The `--target` flag is missing; pass the host triple. |
-| Wi-Fi does not start after provisioning | Passphrase rejected (see the console for the warning), or the access point uses a mode this client configuration does not support (for example an Enterprise/802.1X network). |
+| `the -Z flag is only accepted on the nightly channel` | `RUSTC_BOOTSTRAP=1` is not exported for the `cargo fw` command (stable toolchain). Or use a nightly (see above). |
+| `failed to select a version ... links = "esp-idf-sys"` or two `esp-idf-sys` versions | An `esp-idf-*` crate was bumped alone, or past what `esp32-nimble` allows. Revert to the pinned set. |
+| `the lock file needs to be updated but --locked was passed` | `Cargo.toml` changed without `Cargo.lock`. Run `cargo update -w`, commit the lock file; `validate_contracts.py` also reports version drift. |
+| `linker ldproxy not found` | `cargo install ldproxy --locked`, and put `~/.cargo/bin` on `PATH`. |
+| `can't find crate for std` / build-std errors | The toolchain lacks `rust-src`: `rustup toolchain install 1.100.1 -c rust-src`. Newer `rustup` does not install the toolchain named in `rust-toolchain.toml` automatically. |
+| `libc/esp-idf-sys ... mismatch` | esp-idf-sys compares its symbol expectations with the `libc` crate; run `cargo update -p libc` and rebuild. |
+| libc or time_t type errors with ESP-IDF 6.x | The libc selection does not match: keep `CONFIG_LIBC_NEWLIB=y`, or follow the picolibc steps above. |
+| ESP-IDF install or Python virtual-environment step fails | A system Python newer than the ESP-IDF release supports (do not use `ubuntu-latest`); or a network issue. Set `ESP_IDF_TOOLS_INSTALL_DIR` to a persistent location. |
+| `sdkconfig lacks: ...` in CI | The setting did not reach the build: a renamed Kconfig symbol, or an ESP-IDF version change. Fix `sdkconfig.defaults` for that ESP-IDF version. |
+| Host tests try to build ESP-IDF | A `--target` for the ESP target was passed to `cargo test`; remove it. |
+| Wi-Fi does not start after provisioning | Passphrase rejected (see the console), or an access point mode this client configuration does not support (for example Enterprise/802.1X). |
 
 ## Verification status of this package at hand-off
 
-Run before delivery: `scripts/validate_contracts.py` (all checks passed), parsing of every TOML, YAML and JSON file,
-a line-by-line reference model of the validation logic against the test vectors, and a manual review of the Rust.
+Run before delivery: `scripts/validate_contracts.py` (all checks passed, and fail on injected defects),
+parsing of every TOML, YAML and JSON file, execution of the workflow's version-resolution and `sdkconfig`
+shell logic against sample inputs, a line-by-line reference model of the validation logic against the test
+vectors, and a manual review of the Rust.
 **Not run** (no Rust toolchain or network access in the authoring environment): `cargo build`, `cargo test`,
-`cargo clippy`, `cargo fmt`, the ESP-IDF build, the GitHub Actions workflow, and any hardware test. Expect to
-confirm these on the first CI run; the likeliest small fixes are formatting, a clippy nit, or an API detail in
-`src/firmware.rs` (`esp32-nimble` security calls, `esp-idf-svc` SNTP and HTTP configuration).
+`cargo clippy`, `cargo fmt`, the ESP-IDF build, the GitHub Actions workflow, and any hardware test. In
+particular unverified: the stable-plus-`RUSTC_BOOTSTRAP` build, ESP-IDF 6.0.3 with the locked crate set, and
+that every Kconfig symbol in `sdkconfig.defaults` still exists in ESP-IDF 6.0.3.
+
+## Sources (read 11 Dec 2026)
+
+- Rust releases: <https://doc.rust-lang.org/stable/releases.html>, <https://releases.rs/>
+- Rust target documentation for `*-espidf` (Tier 3, build-std, libc flags): <https://doc.rust-lang.org/nightly/rustc/platform-support/esp-idf.html>
+- ICE report: <https://github.com/rust-lang/rust/issues/164177>
+- ESP-IDF releases: <https://release-notes.espressif.com/>, <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/versions.html>
+- `esp-idf-sys` changelog: <https://github.com/esp-rs/esp-idf/blob/master/esp-idf-sys/CHANGELOG.md>; crates: <https://lib.rs/crates/esp-idf-svc>, <https://lib.rs/crates/esp-idf-sys>, <https://lib.rs/crates/esp-idf-hal>
+- `esp32-nimble` 0.13.0 dependencies: <https://docs.rs/esp32-nimble>
+- Tools: <https://lib.rs/crates/ldproxy>, <https://crates.io/crates/espflash>, <https://docs.rs/crate/cargo-audit/latest>, <https://lib.rs/crates/embuild>
+- Actions: <https://github.com/actions/checkout/releases>, <https://github.com/actions/upload-artifact/releases>, <https://github.com/actions/cache>

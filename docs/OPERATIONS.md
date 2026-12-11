@@ -75,3 +75,4 @@ Run once per firmware version on a representative DevKit. Record pass/fail, firm
 | HAT-6 | Block NTP at the firewall, provision an HTTPS URL. | No POST until time is synchronised; POSTs start after NTP is allowed. |
 | HAT-7 | Run for 24 h with the access point rebooted twice. | Device reconnects without intervention; no reboots from the watchdog. |
 | HAT-8 | Run `strings` on the `.elf` and `.bin`; compare `sha256sum -c`. | No Wi-Fi credentials or site URLs are present; checksums match. |
+| HAT-9 | After any change of ESP-IDF, Rust toolchain or an `esp-idf-*` / `esp32-nimble` crate version: repeat HAT-1 to HAT-5 on the new image and compare the generated `sdkconfig` with the previous one. | Same results as before; no security-relevant setting silently dropped. |

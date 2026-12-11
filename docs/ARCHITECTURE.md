@@ -38,6 +38,18 @@ flowchart LR
 Why: the original single `main.rs` mixed decisions and hardware access, so none of it could be tested
 without a device, and tests lived inside the production file.
 
+## Platform
+
+| Layer | Component |
+|-------|-----------|
+| Hardware | ESP32-C6-DevKitC-1-N8 (RISC-V `riscv32imac`, 8 MB flash, Wi-Fi 6, BLE 5) |
+| RTOS and SDK | ESP-IDF v6.0.3: FreeRTOS, lwIP, mbedTLS, NimBLE and the Wi-Fi stack as bundled in that release |
+| Rust bindings | `esp-idf-sys` 0.38.1, `esp-idf-hal` 0.47.0, `esp-idf-svc` 0.53.0, `embedded-svc` 0.29.0, `esp32-nimble` 0.13.0 |
+| Language | Rust 1.100.1 (stable), edition 2024; `std` built from source for the target |
+
+Rust `std::thread` threads are FreeRTOS tasks, and the NimBLE host runs in its own FreeRTOS task. Versions
+and the reasons behind them: [BUILD-AND-TEST.md](BUILD-AND-TEST.md#version-baseline-checked-2026-12-11).
+
 ## Runtime behaviour
 
 ```mermaid
@@ -87,7 +99,9 @@ sequenceDiagram
 | HTTPS-only by default, `insecure-lab` feature for the lab | Makes the safe path the default and the unsafe path an explicit, visible build choice. |
 | SNTP before TLS | Certificate validity cannot be enforced without a clock. |
 | Revision counter instead of callbacks into Wi-Fi | Keeps the BLE callback tiny and moves slow Wi-Fi work to the main task. |
-| `ldproxy` linker and `build-std` in `.cargo/config.toml` | Standard esp-rs configuration; makes local and CI builds identical. |
+| `ldproxy` linker, firmware-only `build-std` aliases (`cargo fw`) in `.cargo/config.toml` | Standard esp-rs linker setup; keeps the unstable Cargo feature out of host tests, clippy and rustfmt, which run on plain stable. |
+| Stable Rust with `RUSTC_BOOTSTRAP=1` for the firmware build step | The target is Tier 3, so `std` is built from source. The exception is scoped to one step and recorded in `BUILD-INFO.txt`; a pinned nightly is the documented fallback. |
+| ESP-IDF v6.0.3 with newlib, not 6.1.1 or picolibc | The locked `esp-idf-sys` 0.38 documents compatibility with ESP-IDF 6.0; 6.1 support arrives with the 0.39 line, which `esp32-nimble` 0.13 cannot use yet. Newlib avoids the `espidf_picolibc` libc flag. |
 
 ## Interfaces
 

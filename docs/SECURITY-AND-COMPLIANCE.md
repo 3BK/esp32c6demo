@@ -23,7 +23,7 @@ Boundaries: BLE radio range, Wi-Fi/LAN, collector network, USB/UART and JTAG phy
 
 ## Threats and controls
 
-| ID | Threat | Control in 0.2.0 | Residual |
+| ID | Threat | Control in 0.3.0 | Residual |
 |----|--------|------------------|----------|
 | T1 | Anyone in BLE range writes Wi-Fi settings or reads the URL (CWE-306, CWE-319) | LE Secure Connections, MITM, bonding; `*_ENC` and `*_AUTHEN` on every characteristic; legacy pairing disabled in `sdkconfig.defaults`; random passkey per boot | Passkey on the console only; advertising is always on (R1, R3) |
 | T2 | Malformed or oversized writes cause persistent boot failure or stop the main loop (CWE-20, CWE-400) | validation at write and at load; 512-byte cap; errors never leave the main loop | none known |
@@ -103,6 +103,9 @@ your server policy (for example one that removes CBC, DHE and AES-128) and recor
 | R5 | No device authentication to the collector; device id is a constant | add mTLS or tokens and per-device ids |
 | R6 | No OTA update or rollback | choose an update mechanism |
 | R7 | No remote logging or tamper-evident audit trail | define log pipeline |
-| R8 | Actions are pinned by tag, not commit SHA; `dtolnay/rust-toolchain@master` is a moving ref | pin to SHAs with Dependabot |
+| R8 | Actions are pinned by major tag (`@v7`, `@v6`), not commit SHA | pin to SHAs with Dependabot |
 | R9 | Merged image falls back to `espflash`'s bundled bootloader if the project-built one is not found (CI warns) | confirm the first CI run finds the project bootloader |
 | R10 | This package was not compiled or run on hardware by its author (see BUILD-AND-TEST) | run CI and the hardware acceptance tests |
+| R11 | The stable toolchain builds `std` for a Tier-3 target through `RUSTC_BOOTSTRAP=1`, which the Rust project does not support outside building the standard library; a future compiler release can break or change it | accept for the demo and watch CI; use the documented pinned-nightly fallback or wait for a supported path |
+| R12 | The crate set is held back by `esp32-nimble` (`esp-idf-svc` 0.53, `esp-idf-sys` 0.38) and ESP-IDF is 6.0.3 rather than 6.1.1; fixes that land only in newer releases are not received | track `esp32-nimble`; decide on a BLE-layer replacement if it stalls; re-run `cargo audit` on every change |
+| R13 | `sdkconfig.defaults` symbols are written for ESP-IDF 5.x/6.x names and Kconfig ignores unknown symbols; only the settings CI checks are guaranteed to be applied | extend the CI `sdkconfig` check when adding security-relevant settings; re-run HAT-1 to HAT-3 after any ESP-IDF change |
