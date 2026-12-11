@@ -75,7 +75,7 @@ jobs:
             libusb-1.0-0 libudev-dev pkg-config clang llvm libclang-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
 
