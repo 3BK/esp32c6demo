@@ -1,8 +1,22 @@
 {
-  "contractVersion": "1.0.0",
+  "contractVersion": "1.1.0",
   "targetDevice": "esp32c6-devkitc-1-n8",
   "advertisedName": "ESP32C6-PROV",
   "serviceUuid": "4fafc201-1fb5-459e-8fcc-c5c9c331914b",
+  "security": {
+    "pairing": "LE Secure Connections, MITM protected, bonded",
+    "ioCapability": "DisplayOnly",
+    "passkey": "6 digits, random on every boot, printed on the serial console only",
+    "linkRequirement": "encrypted and authenticated"
+  },
+  "limits": {
+    "ssidMaxBytes": 32,
+    "passphraseMinBytes": 8,
+    "passphraseMaxBytes": 63,
+    "passphraseHexBytes": 64,
+    "telemetryUrlMaxBytes": 255,
+    "writeMaxBytes": 512
+  },
   "nvsPersistence": {
     "namespace": "app_cfg",
     "keys": {
@@ -15,33 +29,37 @@
     {
       "name": "wifi_ssid",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26a8",
-      "properties": ["WRITE"],
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
-      "normalization": "trim_whitespace"
+      "normalization": "trim_whitespace",
+      "validation": "at most 32 bytes, no control characters; empty clears the SSID"
     },
     {
       "name": "wifi_password",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26a9",
-      "properties": ["WRITE"],
+      "properties": ["WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
-      "normalization": "trim_crlf_only"
+      "normalization": "trim_crlf_only",
+      "validation": "8-63 printable ASCII characters or 64 hex digits; empty rejected"
     },
     {
       "name": "telemetry_url",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26aa",
-      "properties": ["READ", "WRITE"],
+      "properties": ["READ", "READ_ENC", "READ_AUTHEN", "WRITE", "WRITE_ENC", "WRITE_AUTHEN"],
       "encoding": "utf-8",
-      "normalization": "trim_whitespace"
+      "normalization": "trim_whitespace",
+      "validation": "empty (telemetry off) or https:// URL, at most 255 printable ASCII bytes, no embedded credentials"
     },
     {
       "name": "wifi_status",
       "uuid": "beb5483e-36e1-4688-b7f5-ea07361b26ab",
-      "properties": ["READ", "NOTIFY"],
+      "properties": ["READ", "READ_ENC", "READ_AUTHEN", "NOTIFY"],
       "encoding": "utf-8",
       "allowedValues": [
         "disconnected",
         "connecting:<ssid>",
-        "connected:<ipv4>"
+        "connected:<ipv4>",
+        "connected"
       ]
     }
   ]

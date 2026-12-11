@@ -1,11 +1,16 @@
 {
-  "$schema": "[https://json-schema.org/draft/2020-12/schema](https://json-schema.org/draft/2020-12/schema)",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ESP32-C6 Telemetry POST Payload",
-  "contractVersion": "1.0.0",
+  "contractVersion": "1.1.0",
   "transport": {
     "method": "POST",
+    "scheme": "https",
+    "minimumTlsVersion": "1.2",
+    "serverCertificateValidation": "required",
     "contentType": "application/json",
-    "requiresContentLength": true
+    "requiresContentLength": true,
+    "timeoutSeconds": 10,
+    "successStatus": "2xx"
   },
   "type": "object",
   "required": ["device", "tick"],
@@ -17,7 +22,8 @@
     },
     "tick": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 4294967295
     }
   }
 }
