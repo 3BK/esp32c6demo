@@ -167,15 +167,61 @@ def check_lock_and_manifest() -> None:
         if "source" in package:
             check(bool(re.fullmatch(r"[0-9a-f]{64}", package.get("checksum", ""))),
                   f"Cargo.lock: {package['name']} {package['version']} lacks a SHA-256 checksum")
+
+    # esp-idf-sys has a `links` key: two versions in one graph cannot be built. The usual
+    # cause is a crate (for example esp32-nimble) pinned to an older esp-idf-svc line.
+    for crate in ("esp-idf-sys", "esp-idf-hal", "esp-idf-svc"):
+        versions = sorted(p["version"] for p in lock.get("package", []) if p.get("name") == crate)
+        check(len(versions) == 1, f"Cargo.lock must contain exactly one {crate}, found {versions}")
+
     changelog = read("CHANGELOG.md")
     check(f"## [{version}]" in changelog, f"CHANGELOG.md has no entry for {version}")
+
     toolchain = tomllib.loads(read("rust-toolchain.toml"))["toolchain"]["channel"]
     workflow = read(".github/workflows/build.yml")
-    check(f"RUST_TOOLCHAIN: {toolchain}" in workflow,
+    check(re.search(rf'^\s*RUST_TOOLCHAIN:\s*"?{re.escape(toolchain)}"?\s*$', workflow, re.M) is not None,
           "RUST_TOOLCHAIN in build.yml differs from rust-toolchain.toml")
-    config = read(".cargo/config.toml")
-    check('linker = "ldproxy"' in config, ".cargo/config.toml must use ldproxy as linker")
-    check("build-std" in config, ".cargo/config.toml must enable build-std")
+    check(bool(re.fullmatch(r"\d+\.\d+\.\d+", toolchain)),
+          f"rust-toolchain.toml should pin an exact stable release, found '{toolchain}'")
+    check("rust-src" in tomllib.loads(read("rust-toolchain.toml"))["toolchain"].get("components", []),
+          "rust-toolchain.toml must include rust-src (build-std)")
+
+    config_text = read(".cargo/config.toml")
+    config = tomllib.loads(config_text)
+    esp_target = config.get("target", {}).get("riscv32imac-esp-espidf", {})
+    check(esp_target.get("linker") == "ldproxy", ".cargo/config.toml: linker for the ESP target must be ldproxy")
+    check("unstable" not in config and "target" not in config.get("build", {}),
+          ".cargo/config.toml must not set [build] target or [unstable] (host tests must work unchanged)")
+    fw = config.get("alias", {}).get("fw", "")
+    check("-Zbuild-std=std,panic_abort" in fw and "riscv32imac-esp-espidf" in fw and "--release" in fw,
+          ".cargo/config.toml: alias `fw` must be a release build-std build for the ESP target")
+    idf = config.get("env", {}).get("ESP_IDF_VERSION")
+    check(isinstance(idf, str) and re.fullmatch(r"v\d+\.\d+(\.\d+)?", idf or "") is not None,
+          ".cargo/config.toml: ESP_IDF_VERSION must be a pinned vX.Y[.Z] tag")
+    check(config.get("env", {}).get("MCU") == "esp32c6", ".cargo/config.toml: MCU must be esp32c6")
+
+    # Version baselines must be written down where people look for them. Only the "Used"
+    # column (second data column) of the version table counts, not "Latest found".
+    build_doc = read("docs/BUILD-AND-TEST.md")
+
+    def used_cell(label_prefix: str) -> str:
+        for line in build_doc.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+            if len(cells) >= 3 and cells[0].startswith(label_prefix):
+                return cells[1]
+        return ""
+
+    check(toolchain in used_cell("Rust (stable)"),
+          f"docs/BUILD-AND-TEST.md 'Used' column for Rust does not show the pinned toolchain {toolchain}")
+    check(str(idf) in used_cell("ESP-IDF"),
+          f"docs/BUILD-AND-TEST.md 'Used' column for ESP-IDF does not show ESP_IDF_VERSION {idf}")
+    for crate in ("esp-idf-svc", "esp-idf-sys", "esp-idf-hal", "esp32-nimble"):
+        v = [p["version"] for p in lock.get("package", []) if p.get("name") == crate]
+        if v:
+            check(v[0] in used_cell(crate),
+                  f"docs/BUILD-AND-TEST.md 'Used' column for {crate} does not show the locked version {v[0]}")
 
 
 def check_hygiene() -> None:
@@ -201,9 +247,18 @@ def check_hygiene() -> None:
               f"src/firmware.rs: build-time configuration matching {pattern} is not allowed")
     # The release workflow must never enable the lab feature.
     workflow = read(".github/workflows/build.yml")
-    release_build = re.search(r"cargo build[^\n]*", workflow)
-    check(bool(release_build) and "insecure-lab" not in release_build.group(0),
-          "release build command must not enable insecure-lab")
+    builds = re.findall(r"^\s*(?:run:\s*)?cargo (?:build|fw)\b[^\n]*", workflow, re.M)
+    check(any("cargo fw --locked" in b for b in builds), "workflow must build with `cargo fw --locked`")
+    check(all("insecure-lab" not in b for b in builds), "release build command must not enable insecure-lab")
+    # Reproducibility and least privilege.
+    runners = re.findall(r"^\s*runs-on:\s*(\S+)\s*$", workflow, re.M)
+    check(bool(runners) and all(re.fullmatch(r"ubuntu-\d+\.\d+", r) for r in runners),
+          f"workflow must pin runner images (for example ubuntu-24.04), found {runners}")
+    check(workflow.count('RUSTC_BOOTSTRAP: "1"') == 1,
+          "RUSTC_BOOTSTRAP must be set in exactly one place (the firmware build step)")
+    check(re.search(r"^permissions:\s*\n\s+contents:\s*read\s*$", workflow, re.M) is not None,
+          "workflow permissions must be contents: read only")
+    check("dtolnay/rust-toolchain" not in workflow, "toolchain must be installed with rustup, not a third-party action")
 
 
 def check_traceability() -> None:
