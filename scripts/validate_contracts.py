@@ -526,6 +526,80 @@ def check_layout() -> None:
           "a store slot must hold the largest enterprise image (chain + sealed record + the other fields)")
 
 
+# Crates that must not be in the firmware (the 0.8.0 ESP-IDF stack).
+FORBIDDEN_NAME = re.compile(r"^(esp-idf-\w+|esp32-nimble|embuild)$")
+ROOT_PACKAGE = "esp32c6-embassy-demo"
+OLD_ROOT_PACKAGE = "esp32c6-freertos-demo"  # the package name of 0.8.0: a lock file that has it is the old one
+# Crates of which the firmware may contain exactly ONE version. Two versions do not merely bloat the image:
+# two embassy-executor versions mean the tasks and the Spawner come from a different executor than the one
+# esp-rtos runs, and two bt-hci versions mean the BLE host and the radio's controller implement different
+# traits. Both fail the firmware build (the first Cargo.lock of 0.9.0 had both).
+SINGLE_VERSION = ("embassy-executor", "bt-hci", "esp-hal", "esp-radio", "embassy-time", "embassy-net-driver")
+
+
+def lock_report(text: str) -> tuple[list[str], list[str]]:
+    """Problems and notes for the text of a Cargo.lock.
+
+    A lock file lists the dependencies of EVERY target and every cfg, so an ESP-IDF crate that only a crate
+    for another target would use still appears in it (mbedtls-rs-sys 0.4 lists esp-idf-sys for its ESP-IDF
+    target). Whether such a crate is built for THIS firmware is a question for `cargo tree --target
+    riscv32imac-unknown-none-elf`, which the `Forbidden dependencies` step of the firmware job asks. So here
+    only these are errors: the lock file is the old 0.8.0 one, it is not this package's, this package itself
+    depends on a forbidden crate, a crate of SINGLE_VERSION appears twice, or a registry package has no
+    checksum. A transitive forbidden crate is reported as a note naming the crate that requires it."""
+    problems: list[str] = []
+    notes: list[str] = []
+    try:
+        packages = tomllib.loads(text).get("package", [])
+    except tomllib.TOMLDecodeError as exc:
+        return [f"Cargo.lock: cannot parse it as TOML: {exc}"], notes
+    names = {package.get("name") for package in packages}
+    if OLD_ROOT_PACKAGE in names:
+        return [f"Cargo.lock is the 0.8.0 lock file (it has the package {OLD_ROOT_PACKAGE}): delete it, then run the "
+                "workflow once with generate_lock ticked and commit the Cargo.lock artifact it produces"], notes
+    if ROOT_PACKAGE not in names:
+        problems.append(f"Cargo.lock does not describe this package (no package named {ROOT_PACKAGE})")
+    versions: dict[str, list[str]] = {}
+    required_by: dict[str, set[str]] = {}
+    for package in packages:
+        versions.setdefault(str(package.get("name")), []).append(str(package.get("version")))
+        for dependency in package.get("dependencies", []):
+            crate = dependency.split(" ")[0]
+            required_by.setdefault(crate, set()).add(str(package.get("name")))
+    for crate in sorted(name for name in names if name and FORBIDDEN_NAME.match(name)):
+        who = sorted(required_by.get(crate, set()))
+        if ROOT_PACKAGE in who:
+            problems.append(f"Cargo.lock: {crate} is a direct dependency of {ROOT_PACKAGE}")
+        else:
+            notes.append(
+                f"Cargo.lock lists {crate}, required by {', '.join(who) or 'nothing in the lock file'}. A lock file "
+                "covers every target, so that alone is not an error; the `Forbidden dependencies` step of the "
+                f"firmware job checks the real graph (cargo tree -i {crate} --target riscv32imac-unknown-none-elf)")
+    for crate in SINGLE_VERSION:
+        found = sorted(set(versions.get(crate, [])))
+        if len(found) > 1:
+            problems.append(
+                f"Cargo.lock has {len(found)} versions of {crate} ({', '.join(found)}); the firmware needs exactly one. "
+                f"See who wants which: cargo tree -i {crate} --target riscv32imac-unknown-none-elf --locked. "
+                "Align the requirement in Cargo.toml (its DEPENDENCIES comment lists the constraints)")
+    for package in packages:
+        if str(package.get("source", "")).startswith("registry+") and "checksum" not in package:
+            problems.append(f"Cargo.lock: package without checksum: {package.get('name')}")
+    return problems, notes
+
+
+def check_lock_file() -> None:
+    lock = ROOT / "Cargo.lock"
+    if not lock.exists():
+        print("note: Cargo.lock is absent (expected until it is generated once; docs/BUILD-AND-TEST.md). CI refuses to build without it.")
+        return
+    problems, notes = lock_report(lock.read_text(encoding="utf-8"))
+    for note in notes:
+        print(f"note: {note}")
+    for problem in problems:
+        check(False, problem)
+
+
 def check_cargo_and_toolchain() -> None:
     cargo_text = read("Cargo.toml")
     try:
@@ -557,15 +631,7 @@ def check_cargo_and_toolchain() -> None:
     config = "\n".join(l for l in read(".cargo/config.toml").splitlines() if not l.lstrip().startswith("#"))
     check("-Tlinkall.x" in config and "build-std" not in config and "RUSTC_BOOTSTRAP" not in config,
           ".cargo/config.toml: linkall.x, and no build-std / RUSTC_BOOTSTRAP")
-    lock = ROOT / "Cargo.lock"
-    if lock.exists():
-        text = lock.read_text(encoding="utf-8")
-        check(not re.search(r'name = "(esp-idf-\w+|esp32-nimble|embuild)"', text), "Cargo.lock contains an ESP-IDF crate")
-        for block in text.split("[[package]]")[1:]:
-            if 'source = "registry' in block:
-                check("checksum = " in block, f"Cargo.lock: package without checksum: {block.splitlines()[1] if len(block.splitlines()) > 1 else '?'}")
-    else:
-        print("note: Cargo.lock is absent (expected until it is generated once; docs/BUILD-AND-TEST.md). CI refuses to build without it.")
+    check_lock_file()
 
 
 # The `on:` block of a workflow, however it is written: a block mapping at any indentation
