@@ -43,7 +43,7 @@ REQUIRED_FILES = (
     "src/hmac_vault.rs", "src/kvstore.rs", "src/watchdog.rs", "src/clock.rs", "src/partition_table.rs",
     "src/fw/mod.rs", "src/fw/boot.rs", "src/fw/shared.rs", "src/fw/storage.rs", "src/fw/vault_hw.rs",
     "src/fw/ble.rs", "src/fw/wifi.rs", "src/fw/telemetry.rs", "src/fw/https.rs", "src/fw/hmi.rs",
-    "src/fw/control.rs", "src/fw/supervisor.rs",
+    "src/fw/control.rs", "src/fw/supervisor.rs", "src/fw/libc_shim.rs",
 )
 # What 0.9.0 removed. None of it may come back (REQ-EMB-006).
 FORBIDDEN_PATHS = (
@@ -689,8 +689,17 @@ def check_hygiene() -> None:
         raw = path.read_text(encoding="utf-8")
         code = blank_rust(raw)
         check("#[test]" not in raw and "#[cfg(test)]" not in raw, f"{rel}: tests live under tests/, not in production sources")
-        check(re.search(r"\bunsafe\b", code) is None or (rel == "src/main.rs" and len(re.findall(r"\bunsafe\b", code)) == 1),
-              f"{rel}: `unsafe` is not allowed (src/main.rs only allows the lint for macro expansions)")
+        if rel == "src/fw/libc_shim.rs":
+            # The one allowed place (C symbols for the Mbed TLS C code): every `unsafe {` block needs a
+            # `SAFETY:` comment on the line before it.
+            lines = raw.splitlines()
+            for number, line in enumerate(lines):
+                if re.search(r"\bunsafe\s*\{", line):
+                    check(number > 0 and "SAFETY:" in lines[number - 1],
+                          f"{rel}:{number + 1}: an `unsafe` block without a `// SAFETY:` comment on the line before")
+        else:
+            check(re.search(r"\bunsafe\b", code) is None or (rel == "src/main.rs" and len(re.findall(r"\bunsafe\b", code)) == 1),
+                  f"{rel}: `unsafe` is not allowed outside src/fw/libc_shim.rs (src/main.rs only allows the lint)")
         check(not re.search(r'\.unwrap\(\)|\.expect\("', code), f"{rel}: unwrap/expect in production code")
         check(not re.search(r"Box::leak|mem::forget|\bforget\(", code), f"{rel}: Box::leak / mem::forget are not allowed (REQ-RAII-004)")
         check(not re.search(r"esp_idf|freertos|nimble|esp32_nimble", code.replace("esp_bootloader_esp_idf", ""), re.I),
