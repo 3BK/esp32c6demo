@@ -401,6 +401,49 @@ pub const fn config_rejection(error: ConfigError) -> WriteOutcome {
     reject(AttError(error.att_code()), RejectReason::Config(error))
 }
 
+/// Largest legacy advertising or scan-response payload.
+pub const ADV_PAYLOAD_MAX: usize = 31;
+/// AD type "Flags" and the value: LE General Discoverable, BR/EDR not supported.
+const AD_FLAGS: u8 = 0x01;
+const FLAGS_LE_GENERAL_DISCOVERABLE_NO_BREDR: u8 = 0x06;
+/// AD type "Complete List of 128-bit Service Class UUIDs".
+const AD_COMPLETE_UUID128: u8 = 0x07;
+/// AD type "Complete Local Name".
+const AD_COMPLETE_NAME: u8 = 0x09;
+
+/// The advertising payload (REQ-GATT-001): the flags and the provisioning service's 128-bit UUID, in the
+/// little-endian order the air interface uses. 21 of the 31 bytes. The device name goes in the scan
+/// response ([`encode_scan_response`]); both together did not fit one legacy payload (R21).
+///
+/// The firmware builds these bytes itself instead of through the BLE stack's advertisement types, so the
+/// exact on-air content is fixed here and tested on the host.
+#[must_use]
+pub fn encode_advertisement(service_uuid_le: &[u8; 16]) -> ([u8; ADV_PAYLOAD_MAX], usize) {
+    let mut out = [0u8; ADV_PAYLOAD_MAX];
+    out[0] = 2;
+    out[1] = AD_FLAGS;
+    out[2] = FLAGS_LE_GENERAL_DISCOVERABLE_NO_BREDR;
+    out[3] = 17;
+    out[4] = AD_COMPLETE_UUID128;
+    out[5..21].copy_from_slice(service_uuid_le);
+    (out, 21)
+}
+
+/// The scan-response payload: the complete local name. `None` when the name is empty or does not fit
+/// (at most 29 bytes).
+#[must_use]
+pub fn encode_scan_response(name: &str) -> Option<([u8; ADV_PAYLOAD_MAX], usize)> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > ADV_PAYLOAD_MAX - 2 {
+        return None;
+    }
+    let mut out = [0u8; ADV_PAYLOAD_MAX];
+    out[0] = u8::try_from(bytes.len() + 1).ok()?;
+    out[1] = AD_COMPLETE_NAME;
+    out[2..2 + bytes.len()].copy_from_slice(bytes);
+    Some((out, bytes.len() + 2))
+}
+
 /// Parse a canonical UUID string (`8-4-4-4-12` hexadecimal digits) into the 16 bytes in the
 /// little-endian order a BLE host stack stores 128-bit UUIDs in. Returns `None` for anything else.
 #[must_use]

@@ -13,6 +13,7 @@
 //! - [`secret`]: RAII owners for secrets (scrubbed on drop, never reallocated, redacted `Debug`).
 //! - [`keystore`]: key-protection levels and the policy that gates enterprise credentials.
 //! - [`txn`]: a write transaction with RAII rollback, so a failed commit leaves nothing behind.
+//! - [`partition_table`]: the ESP-IDF partition table (where the two data partitions are).
 //! - [`kvstore`]: the two-slot flash configuration store (replaces NVS) over `embedded-storage`.
 //! - [`vault`]: the vault trait: KEK lifecycle, the sealed-key record, the stepped decryption.
 //! - [`hmac_vault`]: the vault backend: KEK derived by the HMAC peripheral from an eFuse key.
@@ -41,6 +42,7 @@ pub mod guard;
 pub mod hmac_vault;
 pub mod keystore;
 pub mod kvstore;
+pub mod partition_table;
 pub mod pbes2;
 pub mod pem;
 pub mod reset;
