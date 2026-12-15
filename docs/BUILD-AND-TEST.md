@@ -118,8 +118,7 @@ artifact from a SHA-256 repository is not confused with one from a SHA-1 reposit
 
 ## Engineering practices
 
-Pinned runner image and toolchain; `--locked` builds; no `unsafe` (the library forbids it, `src/main.rs`
-only allows the lint for macro expansions); no `unwrap`/`expect`; no `Box::leak`; secrets only in scrubbed
+Pinned runner image and toolchain; `--locked` builds; no `unsafe` except the C library shim `src/fw/libc_shim.rs` (`memchr` for the Mbed TLS C code; every block carries a `SAFETY:` comment; the library forbids `unsafe`, `src/main.rs` only allows the lint for macro expansions); no `unwrap`/`expect`; no `Box::leak`; secrets only in scrubbed
 owners; unit tests outside `src/`; every requirement traced to a test, a CI check, an inspection or a hardware
 acceptance test; STPA kept consistent by the validator.
 
