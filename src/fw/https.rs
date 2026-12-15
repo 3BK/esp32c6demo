@@ -41,7 +41,7 @@ use esp32c6_embassy_demo::contract::DEVICE_ID;
 use esp32c6_embassy_demo::telemetry::{
     build_telemetry_payload, is_success_status, redact_url, split_https_url,
 };
-use mbedtls_rs::io::{Read, Write};
+use mbedtls_rs::io::Write;
 use mbedtls_rs::{Session, SessionConfig, TlsReference};
 
 /// The collector's CA certificate in PEM (`certs/collector-ca.pem`).
