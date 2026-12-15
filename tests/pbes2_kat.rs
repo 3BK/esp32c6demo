@@ -367,12 +367,13 @@ fn req_vault_004_the_fixture_keys_decrypt_to_the_der_openssl_writes() {
 fn req_vault_004_a_wrong_passphrase_is_detected_by_the_padding() {
     let der = der_of(&pki::key_good());
     let parameters = parameters_of(&der);
-    for wrong in [
+    let wrong_passphrases: [&[u8]; 4] = [
         b"wrong-passphrase-x",
         b"synthetic-test-passphrase-2",
         b"xxxxxxxx",
         b"Synthetic-test-passphrase-1",
-    ] {
+    ];
+    for wrong in wrong_passphrases {
         assert_eq!(
             decrypt_pkcs8(&parameters, wrong).err(),
             Some(Pbes2Error::Passphrase)
