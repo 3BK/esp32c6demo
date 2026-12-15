@@ -11,10 +11,13 @@
 //! offset would overwrite the application or a bootloader. Both partitions must have exactly the
 //! size the library expects, or the store is refused and the device stays unprovisioned.
 //!
-//! UNVERIFIED names (first things to check when this file does not compile):
-//! `esp_storage::FlashStorage::new`, `esp_bootloader_esp_idf::partitions::{read_partition_table,
-//! PARTITION_TABLE_MAX_LEN}`, the iteration over the table and `PartitionEntry::{label_as_str,
-//! offset, len}`. The `embedded_storage::nor_flash` traits are the 0.3 API.
+//! Corrected from the first firmware build: `FlashStorage` implements the `embedded-storage` traits only
+//! with esp-storage's `embedded-storage` feature (now enabled in Cargo.toml); the partition table is
+//! parsed by the library (`partition_table.rs`, host-tested) instead of esp-bootloader-esp-idf, whose
+//! `partitions` module is configured out in 0.7. esp-storage 0.11 is deprecated upstream in favour of
+//! `esp_hal::flash`; moving to it is left for a later release.
+//! UNVERIFIED: `esp_storage::FlashStorage::new(peripherals.FLASH)`. The `embedded_storage::nor_flash`
+//! traits are the 0.3 API.
 use core::cell::RefCell;
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
@@ -24,6 +27,9 @@ use embedded_storage::nor_flash::{
 };
 use esp_storage::FlashStorage;
 use esp32c6_embassy_demo::contract::{CONFIG_PARTITION_LABEL, STORE_REGION_BYTES};
+use esp32c6_embassy_demo::partition_table::{
+    PARTITION_TABLE_MAX_BYTES, PARTITION_TABLE_OFFSET, TYPE_DATA, find_partition,
+};
 
 /// The label of the KEK-handle partition and its size (one erase sector).
 pub const HANDLE_PARTITION_LABEL: &str = "kek_slot";
@@ -103,33 +109,38 @@ pub enum LayoutError {
     WrongSize,
 }
 
-/// Find `app_cfg` and `kek_slot` in the partition table.
+/// Find `app_cfg` and `kek_slot` in the partition table. The table is read from flash at 0x8000 and
+/// parsed by `esp32c6_embassy_demo::partition_table` (host-tested; the partition API of
+/// esp-bootloader-esp-idf 0.7 is gated behind unstable features). Both must be `data` partitions with
+/// exactly the sizes the store needs, sector aligned, and must not overlap.
 pub fn find_layout(flash: &SharedFlash) -> Result<Layout, LayoutError> {
-    let mut buffer = [0u8; esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN];
-    let mut config: Option<(u32, usize)> = None;
-    let mut handle: Option<(u32, usize)> = None;
-    flash.lock(|flash| -> Result<(), LayoutError> {
-        let mut flash = flash.borrow_mut();
-        let table =
-            esp_bootloader_esp_idf::partitions::read_partition_table(&mut *flash, &mut buffer)
-                .map_err(|_| LayoutError::TableUnreadable)?;
-        for entry in table.iter() {
-            let found = (entry.offset(), entry.len() as usize);
-            match entry.label_as_str() {
-                CONFIG_PARTITION_LABEL => config = Some(found),
-                HANDLE_PARTITION_LABEL => handle = Some(found),
-                _ => {}
-            }
+    let mut table = [0u8; PARTITION_TABLE_MAX_BYTES];
+    flash
+        .lock(|flash| flash.borrow_mut().read(PARTITION_TABLE_OFFSET, &mut table))
+        .map_err(|_| LayoutError::TableUnreadable)?;
+    let config = find_partition(&table, CONFIG_PARTITION_LABEL)
+        .map_err(|_| LayoutError::TableUnreadable)?
+        .ok_or(LayoutError::Missing)?;
+    let handle = find_partition(&table, HANDLE_PARTITION_LABEL)
+        .map_err(|_| LayoutError::TableUnreadable)?
+        .ok_or(LayoutError::Missing)?;
+    let sizes_right = config.size as usize == STORE_REGION_BYTES
+        && handle.size as usize == HANDLE_PARTITION_BYTES;
+    let shape_right = config.kind == TYPE_DATA
+        && handle.kind == TYPE_DATA
+        && config.offset % 0x1000 == 0
+        && handle.offset % 0x1000 == 0;
+    let apart = match (config.end(), handle.end()) {
+        (Some(config_end), Some(handle_end)) => {
+            config_end <= handle.offset || handle_end <= config.offset
         }
-        Ok(())
-    })?;
-    let (config_offset, config_len) = config.ok_or(LayoutError::Missing)?;
-    let (handle_offset, handle_len) = handle.ok_or(LayoutError::Missing)?;
-    if config_len != STORE_REGION_BYTES || handle_len != HANDLE_PARTITION_BYTES {
+        _ => false,
+    };
+    if !(sizes_right && shape_right && apart) {
         return Err(LayoutError::WrongSize);
     }
     Ok(Layout {
-        config_offset,
-        handle_offset,
+        config_offset: config.offset,
+        handle_offset: handle.offset,
     })
 }

@@ -10,9 +10,11 @@
 //! peripherals.TIMG0)`, `esp_rtos::start(timg0.timer0)`, `esp_println::logger::init_logger_from_env()`,
 //! `esp_hal::system::software_reset()`, `static_cell::StaticCell`. UNVERIFIED: `FlashStorage::new(
 //! peripherals.FLASH)`, `Hmac::new(peripherals.HMAC)`, `Rng::new()`, `Rng::random()`,
-//! `WifiController::new(peripherals.WIFI, ControllerConfig::default())` and its `interfaces.station`,
-//! `embassy_net::new(..)`, `BleConnector::new(peripherals.BT, Default::default())`,
-//! `mbedtls_rs::Tls::new(peripherals.SHA)`, the task-spawning API of the embassy-executor release in use.
+//! `embassy_net::new(..)`, `BleConnector::new(peripherals.BT, Default::default())`, the TRNG for TLS,
+//! the task-spawning API of the embassy-executor release in use.
+//! Corrected from the first firmware build: `Hmac::new(HMAC, SHA)`; `WifiController::new` returns the
+//! controller and the station interface is `Interface::station()`; `mbedtls_rs::Tls::new` takes a
+//! random source. Without a TLS context the telemetry task is not started.
 use core::cell::RefCell;
 
 use embassy_executor::Spawner;
@@ -123,8 +125,10 @@ pub async fn run(spawner: Spawner) -> ! {
     };
     let mut rng = Rng::new();
     let seed = u64::from(rng.random()) | (u64::from(rng.random()) << 32);
+    // esp-hal 1.3: the HMAC driver needs the SHA peripheral too (the compiler's report). The TLS context
+    // no longer needs SHA (mbedtls-rs 0.4 takes a random source instead), so the HMAC driver owns it.
     let mut vault = HmacVault::new(
-        EfuseHmacRoot::new(Hmac::new(peripherals.HMAC)),
+        EfuseHmacRoot::new(Hmac::new(peripherals.HMAC, peripherals.SHA)),
         slot,
         HwEntropy::new(rng),
     );
@@ -166,14 +170,13 @@ pub async fn run(spawner: Spawner) -> ! {
     let shared: &'static Shared = SHARED.init(Shared::new(provisioning, vault, store));
 
     // --- radio, network, TLS ---------------------------------------------------------------------------
-    let Ok((controller, interfaces)) =
-        WifiController::new(peripherals.WIFI, ControllerConfig::default())
-    else {
+    // esp-radio 1.0: `new` returns the controller only; the station interface is a singleton.
+    let Ok(controller) = WifiController::new(peripherals.WIFI, ControllerConfig::default()) else {
         park("the Wi-Fi controller could not be created").await
     };
     static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
     let (stack, runner) = embassy_net::new(
-        interfaces.station,
+        esp_radio::wifi::Interface::station(),
         NetConfig::dhcpv4(Default::default()),
         RESOURCES.init(StackResources::new()),
         seed,
@@ -182,22 +185,43 @@ pub async fn run(spawner: Spawner) -> ! {
         park("the BLE controller could not be created").await
     };
     let ble_controller: ExternalController<_, 1> = ExternalController::new(connector);
-    // UNVERIFIED (mbedtls-rs): the TLS context. Without a working one no telemetry is posted.
+    // mbedtls-rs 0.4: `Tls::new(&'static mut dyn CryptoRng + Send)` (the compiler's report). The random
+    // source is esp-hal's TRNG, which is a true random source only while the radio is on (it is, from
+    // here on). UNVERIFIED: that `Trng` implements rand_core 0.10's `CryptoRng` (esp-hal 1.0 documented
+    // 0.6 and 0.9; the 1.3 lock lists rand_core 0.6, 0.9 and 0.10 for esp-hal); `TrngSource::new`,
+    // `Trng::try_new`. If the TLS context cannot be made, the device still runs: telemetry is off.
+    static TRNG_SOURCE: StaticCell<esp_hal::rng::TrngSource<'static>> = StaticCell::new();
+    static TRNG: StaticCell<esp_hal::rng::Trng> = StaticCell::new();
     static TLS: StaticCell<mbedtls_rs::Tls<'static>> = StaticCell::new();
-    let Ok(tls) = mbedtls_rs::Tls::new(peripherals.SHA) else {
-        park("the TLS context could not be created").await
+    TRNG_SOURCE.init(esp_hal::rng::TrngSource::new(peripherals.RNG, peripherals.ADC1));
+    let tls_reference = match esp_hal::rng::Trng::try_new() {
+        Ok(trng) => match mbedtls_rs::Tls::new(TRNG.init(trng)) {
+            Ok(tls) => Some(TLS.init(tls).reference()),
+            Err(_) => {
+                log::error!("The TLS context could not be created: telemetry is off");
+                None
+            }
+        },
+        Err(_) => {
+            log::error!("No true random source for TLS: telemetry is off");
+            None
+        }
     };
-    let tls_reference = TLS.init(tls).reference();
 
     // --- tasks -----------------------------------------------------------------------------------------
     spawn!(spawner, control::control_task(shared));
     spawn!(spawner, ble::ble_task(shared, ble_controller));
     spawn!(spawner, wifi::net_task(runner));
     spawn!(spawner, wifi::wifi_task(shared, controller, stack));
-    spawn!(
-        spawner,
-        telemetry::telemetry_task(shared, stack, tls_reference)
-    );
+    match tls_reference {
+        Some(tls_reference) => spawn!(
+            spawner,
+            telemetry::telemetry_task(shared, stack, tls_reference)
+        ),
+        // Without TLS there is no telemetry, but the supervisor still expects a report from the
+        // telemetry task (REQ-EMB-004): an idle task keeps it, or the watchdog would reset the chip.
+        None => spawn!(spawner, telemetry::telemetry_idle_task(shared)),
+    }
     spawn!(
         spawner,
         hmi::hmi_task(

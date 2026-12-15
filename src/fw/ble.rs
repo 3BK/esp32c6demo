@@ -14,7 +14,11 @@
 //! Gatt, PairingComplete}`, `GattEvent::{Read, Write}`, `event.handle()`, `event.data()`,
 //! `event.accept()`, `event.reject(..)`, `Connection::{request_security, security_level,
 //! set_bondable}` (a connection is not bondable by default, REQ-SEC-012).
-//! UNVERIFIED: `stack.set_io_capabilities`, `IoCapabilities::DisplayOnly`, the passkey event
+//! Corrected from the first firmware build (trouble-host 0.7): `HostResources` takes the controller type
+//! first; `Host` is not in the prelude; `notify` takes a third `bool`; the raw bytes of a `WriteEvent` are
+//! private; `AdStructure` has no `ServiceUuids128` (the payloads are now built by
+//! `gatt::encode_advertisement` / `encode_scan_response`, tested on the host).
+//! UNVERIFIED: `WriteEvent::value(&characteristic)`, the meaning of `notify`'s `bool`, `stack.set_io_capabilities`, `IoCapabilities::DisplayOnly`, the passkey event
 //! (`GattConnectionEvent::PassKeyDisplay`, `PassKey::value`), `AttErrorCode::new` and its constants,
 //! `characteristic.set` / `.notify`, `Server::new_with_config`, `GapConfig`, `appearance`, the
 //! `AdStructure` helpers and `LE_GENERAL_DISCOVERABLE`, the packet-pool MTU feature (writes of up to 512 bytes need an MTU of at least 515; clients
@@ -27,7 +31,7 @@ use esp32c6_embassy_demo::config::ConfigError;
 use esp32c6_embassy_demo::contract::{ADVERTISED_NAME, PBKDF2_SLICE_ITERATIONS};
 use esp32c6_embassy_demo::gatt::{
     Characteristic, LinkSecurity, WriteOutcome, WritePlan, commit_outcome, config_rejection,
-    handle_write_with_vault, plan_write,
+    encode_advertisement, encode_scan_response, handle_write_with_vault, plan_write,
 };
 use esp32c6_embassy_demo::kvstore::persist_config;
 use esp32c6_embassy_demo::watchdog::Task;
@@ -35,6 +39,11 @@ use trouble_host::prelude::*;
 
 use super::control::settle_connections;
 use super::shared::{ConnectionScope, Shared};
+
+/// The BLE controller of esp-radio behind the bt-hci adapter (bt-hci 0.9, see Cargo.toml).
+pub type BleController = ExternalController<esp_radio::ble::controller::BleConnector<'static>, 1>;
+/// One written value, as the GATT server stores it.
+type Written = heapless::Vec<u8, WRITE_MAX>;
 
 const CONNECTIONS_MAX: usize = 1;
 const L2CAP_CHANNELS_MAX: usize = 2;
@@ -73,6 +82,30 @@ struct ProvisioningService {
     enterprise_key_passphrase: heapless::Vec<u8, WRITE_MAX>,
     #[characteristic(uuid = "beb5483e-36e1-4688-b7f5-ea07361b26b2", write)]
     enterprise_kek: heapless::Vec<u8, WRITE_MAX>,
+}
+
+/// The value of a write and the profile characteristic it was written to. trouble-host 0.7 keeps the raw
+/// bytes of a `WriteEvent` private; the value is read through the characteristic (UNVERIFIED: the
+/// `WriteEvent::value` accessor). `None` for a handle that is not a writable profile characteristic.
+fn written_value<P: PacketPool>(
+    server: &Server<'_>,
+    write: &WriteEvent<'_, '_, P>,
+) -> Option<(Characteristic, Written)> {
+    let svc = &server.provisioning;
+    let handle = write.handle();
+    let pick = |gatt: &trouble_host::attribute::Characteristic<Written>, ours: Characteristic| {
+        (gatt.handle == handle).then(|| write.value(gatt).ok().map(|value| (ours, value))).flatten()
+    };
+    pick(&svc.ssid, Characteristic::Ssid)
+        .or_else(|| pick(&svc.passphrase, Characteristic::Passphrase))
+        .or_else(|| pick(&svc.mode, Characteristic::Mode))
+        .or_else(|| pick(&svc.telemetry_url, Characteristic::TelemetryUrl))
+        .or_else(|| pick(&svc.commit, Characteristic::Commit))
+        .or_else(|| pick(&svc.identity, Characteristic::Identity))
+        .or_else(|| pick(&svc.enterprise_chain, Characteristic::EnterpriseChain))
+        .or_else(|| pick(&svc.enterprise_key, Characteristic::EnterpriseKey))
+        .or_else(|| pick(&svc.enterprise_key_passphrase, Characteristic::EnterpriseKeyPassphrase))
+        .or_else(|| pick(&svc.enterprise_kek, Characteristic::EnterpriseKek))
 }
 
 /// Which profile characteristic an attribute handle belongs to.
@@ -220,7 +253,9 @@ async fn serve<P: PacketPool>(
         if status != notified {
             if let Ok(value) = heapless::String::<STATUS_MAX>::try_from(status.as_str()) {
                 let _ = server.provisioning.status.set(server, &value);
-                let _ = server.provisioning.status.notify(conn, &value).await;
+                // trouble-host 0.7 takes a third, boolean argument (the compiler's report); `false`
+                // is taken to mean a notification rather than an indication. UNVERIFIED (HAT-1).
+                let _ = server.provisioning.status.notify(conn, &value, false).await;
             }
             notified = status;
         }
@@ -259,9 +294,9 @@ async fn serve<P: PacketPool>(
                         }
                     }
                     GattEvent::Write(write) => {
-                        let result = match characteristic_of(server, write.handle()) {
-                            Some(characteristic) => {
-                                handle_write(shared, characteristic, link, write.data()).await
+                        let result = match written_value(server, &write) {
+                            Some((characteristic, value)) => {
+                                handle_write(shared, characteristic, link, &value).await
                             }
                             None => Err(esp32c6_embassy_demo::contract::ATT_WRITE_NOT_PERMITTED),
                         };
@@ -291,20 +326,21 @@ fn announce_passkey(passkey: u32) {
 }
 
 #[embassy_executor::task]
-pub async fn ble_task(
-    shared: &'static Shared,
-    controller: ExternalController<esp_radio::ble::controller::BleConnector<'static>, 1>,
-) {
+pub async fn ble_task(shared: &'static Shared, controller: BleController) {
     let address = Address::random([0xff, 0x8f, 0x1a, 0x05, 0xe4, 0xff]);
-    let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> =
-        HostResources::new();
+    // trouble-host 0.7: HostResources<Controller, PacketPool, CONNS, CHANNELS> (the compiler's report).
+    let mut resources: HostResources<
+        BleController,
+        DefaultPacketPool,
+        CONNECTIONS_MAX,
+        L2CAP_CHANNELS_MAX,
+    > = HostResources::new();
     let stack = trouble_host::new(controller, &mut resources).set_random_address(address);
     stack.set_io_capabilities(IoCapabilities::DisplayOnly);
-    let Host {
-        mut peripheral,
-        runner,
-        ..
-    } = stack.build();
+    // `Host` is not in the 0.7 prelude; its fields are used without naming the type.
+    let host = stack.build();
+    let mut peripheral = host.peripheral;
+    let runner = host.runner;
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: ADVERTISED_NAME,
         appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
@@ -324,22 +360,11 @@ pub async fn ble_task(
                 Timer::after(Duration::from_millis(250)).await;
                 continue;
             }
-            let mut advertising = [0u8; 31];
-            let mut scan_response = [0u8; 31];
-            let Ok(adv_len) = AdStructure::encode_slice(
-                &[
-                    AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-                    AdStructure::ServiceUuids128(&[Uuid::new_long(SERVICE_UUID_LE)]),
-                ],
-                &mut advertising[..],
-            ) else {
-                continue;
-            };
-            let Ok(scan_len) = AdStructure::encode_slice(
-                &[AdStructure::CompleteLocalName(ADVERTISED_NAME.as_bytes())],
-                &mut scan_response[..],
-            ) else {
-                continue;
+            // The payloads are built by the host-tested library, not by the stack's AD types.
+            let (advertising, adv_len) = encode_advertisement(&SERVICE_UUID_LE);
+            let Some((scan_response, scan_len)) = encode_scan_response(ADVERTISED_NAME) else {
+                log::error!("The advertised name does not fit a scan response");
+                return;
             };
             let advertiser = peripheral
                 .advertise(

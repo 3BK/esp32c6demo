@@ -52,7 +52,7 @@ pub async fn control_task(shared: &'static Shared) {
         settle_connections(shared).await;
         let (state, status) = {
             let prov = shared.prov.lock().await;
-            let link = shared.link.lock(core::cell::Cell::get);
+            let link = shared.link.lock(|link| link.get());
             let ip = shared.ip_text();
             (
                 prov.state(),

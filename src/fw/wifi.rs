@@ -13,12 +13,16 @@
 //! Seen in the esp-hal `embassy_dhcp` example: `esp_radio::wifi::{AuthenticationMethodConfig, Config,
 //! ControllerConfig, Interface, WifiController, sta::StationConfig}`, `Config::Station(StationConfig::
 //! default().with_ssid(..).with_authentication(AuthenticationMethodConfig::Wpa2Personal(password)))`.
-//! UNVERIFIED: `AuthenticationMethodConfig::Wpa3Personal`, the whole enterprise configuration type
+//! Corrected from the first firmware build (esp-radio 1.0.0-rc.0): `Interface` has no lifetime and is a
+//! singleton (`Interface::station()`); `WifiController::new` returns the controller only; there is no
+//! `start_async` / `stop_async` (the driver starts with the controller and stops when it is dropped);
+//! `connect_async` returns the connection info; **`AuthenticationMethodConfig` has no WPA3-Personal
+//! variant**, so mode `wpa3` fails closed (R49).
+//! UNVERIFIED: the whole enterprise configuration type
 //! (`EapStationConfig` and `Config::EapStation` are guesses from the file `wifi/sta/eap.rs`; in
 //! esp-radio 0.17 the type was `EapClientConfig` with `with_identity`, `with_ca_cert`, ...), how
 //! certificate and key are passed, PMF-required, `WifiController::{set_config, start_async,
 //! connect_async, disconnect_async, stop_async, wait_for_disconnect_async}`, `embassy_net::new`.
-use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 use embassy_futures::select::{Either, select};
@@ -41,6 +45,11 @@ pub enum SetupError {
     Ssid,
     Password,
     EnterpriseWithoutKey,
+    /// The committed mode is `wpa3`, and esp-radio 1.0.0-rc.0 cannot configure a WPA3-Personal station:
+    /// its `AuthenticationMethodConfig` has `Open`, `Wep`, `Wpa`, `Wpa2Personal` and `WpaWpa2Personal`
+    /// only (upstream issue esp-rs/esp-hal#1600 is still open). The station refuses rather than fall back
+    /// to WPA2, which would be the silent downgrade REQ-SEC-002 forbids (R49).
+    Wpa3PersonalUnsupported,
 }
 
 /// Map the committed configuration to an `esp-radio` configuration. `key_der` is the opened enterprise
@@ -68,9 +77,7 @@ pub fn station_config(
         WifiSecurity::Wpa2Personal => Ok(Config::Station(
             station.with_authentication(AuthenticationMethodConfig::Wpa2Personal(password()?)),
         )),
-        WifiSecurity::Wpa3Personal => Ok(Config::Station(
-            station.with_authentication(AuthenticationMethodConfig::Wpa3Personal(password()?)),
-        )),
+        WifiSecurity::Wpa3Personal => Err(SetupError::Wpa3PersonalUnsupported),
         WifiSecurity::Open => Ok(Config::Station(station)),
         WifiSecurity::Wpa2Enterprise | WifiSecurity::Wpa3Enterprise192 => {
             let key = key_der.ok_or(SetupError::EnterpriseWithoutKey)?;
@@ -104,7 +111,7 @@ fn enterprise_config(
 }
 
 #[embassy_executor::task]
-pub async fn net_task(mut runner: Runner<'static, esp_radio::wifi::Interface<'static>>) {
+pub async fn net_task(mut runner: Runner<'static, esp_radio::wifi::Interface>) {
     runner.run().await;
 }
 
@@ -121,7 +128,8 @@ pub async fn wifi_task(
         shared.beat(Task::Wifi);
         if shared.radio_stop.load(Ordering::Acquire) {
             let _ = controller.disconnect_async().await;
-            let _ = controller.stop_async().await;
+            // esp-radio 1.0 has no stop call: dropping the controller deinitialises the Wi-Fi driver.
+            drop(controller);
             shared.link.lock(|link| link.set(LinkState::default()));
             shared.radio_stopped.signal(());
             // The chip restarts: nothing more to do.
@@ -161,6 +169,15 @@ pub async fn wifi_task(
             };
             let radio_config = match station_config(&config, key.as_ref()) {
                 Ok(radio_config) => radio_config,
+                Err(SetupError::Wpa3PersonalUnsupported) => {
+                    log::error!(
+                        "Mode wpa3 cannot be used: this esp-radio release has no WPA3-Personal station \
+                         configuration, and the device does not fall back to WPA2 (R49). Re-provision with \
+                         mode wpa2 after a personality reset if WPA2 is acceptable."
+                    );
+                    Timer::after(Duration::from_secs(60)).await;
+                    continue;
+                }
                 Err(error) => {
                     log::error!("The station cannot be configured: {error:?}");
                     Timer::after(Duration::from_secs(5)).await;
@@ -172,11 +189,8 @@ pub async fn wifi_task(
                 Timer::after(Duration::from_secs(5)).await;
                 continue;
             }
-            if let Err(error) = controller.start_async().await {
-                log::error!("Starting Wi-Fi failed (will retry): {error:?}");
-                Timer::after(Duration::from_secs(5)).await;
-                continue;
-            }
+            // esp-radio 1.0 starts the driver when the controller is created; `set_config` applies the
+            // station configuration.
             started = true;
             // The driver has its own copy now: clear the shared state's copy of a personal
             // passphrase (REQ-RAII-006). An enterprise configuration holds no secret to clear.
@@ -205,7 +219,7 @@ pub async fn wifi_task(
         })
         .await;
         match attempt {
-            Ok(Ok(())) => {
+            Ok(Ok(_connected)) => {
                 backoff.on_success();
                 stack.wait_config_up().await;
                 let ipv4 = stack
@@ -242,7 +256,7 @@ pub async fn wifi_task(
                     "Wi-Fi: connect failed; next attempt in {} s",
                     delay_ms / 1000
                 );
-                shared.link.lock(Cell::take);
+                shared.link.lock(|link| link.set(LinkState::default()));
             }
         }
     }

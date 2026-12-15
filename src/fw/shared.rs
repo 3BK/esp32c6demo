@@ -129,7 +129,7 @@ impl Shared {
     /// `a.b.c.d` for the status string.
     #[must_use]
     pub fn ip_text(&self) -> Option<String> {
-        let link = self.link.lock(Cell::get);
+        let link = self.link.lock(|link| link.get());
         link.ipv4
             .map(|ip| format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]))
     }

@@ -24,8 +24,11 @@
 //! Seen in the `mbedtls-rs` README (read 2026-12-14): `Session::new(tls, socket, &SessionConfig::Client(
 //! ..))`, `session.write_all(..).await`, `session.read(buf).await`, `session.close().await`,
 //! `mbedtls_rs::io::{Read, Write}`, `TlsReference`, `SessionError`. UNVERIFIED: how a `TlsReference` is
-//! made, `ClientSessionConfig` and its fields (modelled on the examples' `certs::client_conf`), the
-//! wall-clock hook, and `X509::pem`. `embassy-net` calls (`TcpSocket`, `dns_query`) are the 0.8 API.
+//! made, the wall-clock hook. `embassy-net` calls (`TcpSocket`, `dns_query`) are the 0.8 API.
+//!
+//! **First firmware build:** `ClientSessionConfig` of mbedtls-rs 0.4 has other fields than assumed, so
+//! `client_config` is deliberately not written and returns `None`; `post_tick` then refuses before any
+//! DNS or TCP traffic (`HttpsError::TlsNotConfigured`, R50). Telemetry is off until it is written.
 use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -52,6 +55,8 @@ pub enum HttpsError {
     ClockNotSet,
     Dns,
     Connect,
+    /// The TLS session configuration is not written for this mbedtls-rs release (R50): nothing is sent.
+    TlsNotConfigured,
     Tls,
     Io,
     /// The collector's answer is not an HTTP status line.
@@ -60,18 +65,21 @@ pub enum HttpsError {
     Status(u16),
 }
 
-/// UNVERIFIED: modelled on the `client_conf` of the `mbedtls-rs` examples. Certificate validation is
-/// required, the server name is checked, TLS 1.2 is the minimum, and the only trust anchor is the
-/// collector's CA.
-fn client_config<'a>(server_name: &'a core::ffi::CStr) -> mbedtls_rs::ClientSessionConfig<'a> {
-    mbedtls_rs::ClientSessionConfig {
-        ca_chain: mbedtls_rs::X509::pem(COLLECTOR_CA_PEM).ok(),
-        creds: None,
-        server_name: Some(server_name),
-        auth_mode: mbedtls_rs::AuthMode::Required,
-        min_version: mbedtls_rs::TlsVersion::Tls1_2,
-        ..Default::default()
-    }
+/// The session configuration: certificate validation required against `COLLECTOR_CA_PEM` only, the
+/// server name checked, TLS 1.2 minimum.
+///
+/// **NOT WRITTEN for mbedtls-rs 0.4 (R44, R50).** The first firmware build showed that 0.4's
+/// `ClientSessionConfig` has the fields `authentication`, `max_version`, `alpn_protocols`,
+/// `skip_hostname_verification`, `key_exchange_groups` and `verify_callback`, and that `X509::PEM` is a
+/// variant; the CA chain and the server name must therefore go through `authentication`, whose type was
+/// not available to read. Rather than guess a TLS configuration (a wrong guess could compile and silently
+/// skip verification), this returns `None` and `post_tick` refuses to send: **no telemetry is posted**
+/// until this function is written against the mbedtls-rs 0.4 documentation. It must set, at least:
+/// `skip_hostname_verification: false`, the CA from `COLLECTOR_CA_PEM` as the only trust anchor, and
+/// certificate verification required.
+fn client_config<'a>(_server_name: &'a core::ffi::CStr) -> Option<mbedtls_rs::ClientSessionConfig<'a>> {
+    let _ = COLLECTOR_CA_PEM;
+    None
 }
 
 /// POST one telemetry sample and return `Ok(())` on a 2xx answer.
@@ -86,6 +94,9 @@ pub async fn post_tick(
         return Err(HttpsError::ClockNotSet);
     }
     let parts = split_https_url(url).ok_or(HttpsError::Url)?;
+    if client_config(c"").is_none() {
+        return Err(HttpsError::TlsNotConfigured);
+    }
     let addresses = stack
         .dns_query(parts.host, DnsQueryType::A)
         .await
@@ -100,12 +111,9 @@ pub async fn post_tick(
         .await
         .map_err(|_| HttpsError::Connect)?;
     let server_name = CString::new(parts.host).map_err(|_| HttpsError::Url)?;
-    let mut session = Session::new(
-        tls,
-        socket,
-        &SessionConfig::Client(client_config(&server_name)),
-    )
-    .map_err(|_| HttpsError::Tls)?;
+    let config = client_config(&server_name).ok_or(HttpsError::TlsNotConfigured)?;
+    let mut session = Session::new(tls, socket, &SessionConfig::Client(config))
+        .map_err(|_| HttpsError::Tls)?;
     let body = build_telemetry_payload(DEVICE_ID, tick);
     let mut request: Vec<u8> = Vec::new();
     request.extend_from_slice(b"POST ");

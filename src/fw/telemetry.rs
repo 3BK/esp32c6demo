@@ -7,7 +7,6 @@
 //! Names are the `embassy-net` 0.8 API: `UdpSocket::new(stack, rx_meta, rx, tx_meta, tx)`, `bind`,
 //! `send_to`, `recv_from`, `Stack::dns_query`. UNVERIFIED: that those signatures are exactly right for
 //! the release in use, and `mbedtls_rs::Tls::new` / `reference()` (in `boot.rs`) and that `TlsReference` is `Copy`.
-use core::cell::Cell;
 
 use embassy_net::dns::DnsQueryType;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
@@ -57,7 +56,7 @@ pub async fn telemetry_task(
         shared.beat(Task::Telemetry);
         Timer::after(Duration::from_secs(2)).await;
         tick = tick.wrapping_add(1);
-        let link = shared.link.lock(Cell::get);
+        let link = shared.link.lock(|link| link.get());
         if !link.connected {
             continue;
         }
@@ -98,5 +97,15 @@ pub async fn telemetry_task(
             ),
             Err(_) => log::warn!("HTTPS telemetry timed out for tick #{tick}"),
         }
+    }
+}
+
+/// Stands in for [`telemetry_task`] when no TLS context could be made: nothing is sent, but the task
+/// keeps reporting to the supervisor (REQ-EMB-004).
+#[embassy_executor::task]
+pub async fn telemetry_idle_task(shared: &'static Shared) {
+    loop {
+        shared.beat(Task::Telemetry);
+        Timer::after(Duration::from_secs(1)).await;
     }
 }
