@@ -69,8 +69,8 @@ esp-alloc = "*"                                                                #
 esp-println = { version = "*", features = ["esp32c6", "log-04"] }              # UNVERIFIED version
 esp-storage = { version = "*", features = ["esp32c6"] }                        # UNVERIFIED version
 esp-bootloader-esp-idf = { version = "*", features = ["esp32c6"] }             # UNVERIFIED version
-embassy-executor = "0.9.0"                                                      # esp-hal example
-embassy-net = { version = "0.8.0", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
+embassy-executor = "0.10.0"                                                      # esp-hal example
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
 embassy-time = "0.5.0"                                                          # esp-hal example
 embassy-sync = "*"                                                              # UNVERIFIED version
 embassy-futures = "*"                                                           # UNVERIFIED version
