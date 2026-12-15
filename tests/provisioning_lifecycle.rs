@@ -4,11 +4,11 @@
 mod common;
 
 use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all};
-use esp32c6_freertos_demo::config::{
+use esp32c6_embassy_demo::config::{
     CommitError, CommitReadiness, ConfigError, ConfigField, Provisioning, ProvisioningState,
     UpdateOutcome, WifiMode, is_commit_command, stored_matches,
 };
-use esp32c6_freertos_demo::contract::MAX_WRITE_BYTES;
+use esp32c6_embassy_demo::contract::MAX_WRITE_BYTES;
 
 // --- Rejected writes leave the state untouched (REQ-PROV-004) -----------------------------
 
@@ -147,7 +147,7 @@ fn req_prov_006_stored_values_with_marker_are_locked() {
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
     let config = provisioning.config();
     assert_eq!(config.map(|c| c.ssid.as_str()), Some(SSID));
-    assert_eq!(config.map(|c| c.password.as_str()), Some(password.as_str()));
+    assert_eq!(config.map(|c| c.password.expose()), Some(password.as_str()));
     assert_eq!(config.map(|c| c.mode), Some(WifiMode::Wpa2));
     assert_eq!(config.map(|c| c.telemetry_url.as_str()), Some(HTTPS_URL));
 }
@@ -310,19 +310,16 @@ fn req_prov_008_commit_command_is_exact() {
 fn req_prov_009_locked_device_rejects_all_writes_and_keeps_its_configuration() {
     let mut provisioning = locked();
     let before = provisioning.clone();
-    for field in [
-        ConfigField::Ssid,
-        ConfigField::Password,
-        ConfigField::Mode,
-        ConfigField::TelemetryUrl,
-    ] {
+    // Explicit pairs rather than a `match` on the field: ConfigField has more variants than these
+    // four (the enterprise ones), and a match without them does not compile.
+    let attempts: [(ConfigField, &[u8]); 4] = [
+        (ConfigField::Ssid, b"another-ap"),
+        (ConfigField::Password, b"another-passphrase"),
+        (ConfigField::Mode, b"wpa2"),
+        (ConfigField::TelemetryUrl, b"https://other.example.test/ingest"),
+    ];
+    for (field, value) in attempts {
         // Even a valid value, and even the value already stored, is refused.
-        let value: &[u8] = match field {
-            ConfigField::Ssid => b"another-ap",
-            ConfigField::Password => b"another-passphrase",
-            ConfigField::Mode => b"wpa2",
-            ConfigField::TelemetryUrl => b"https://other.example.test/ingest",
-        };
         assert_eq!(
             provisioning.stage(field, value),
             Err(ConfigError::Locked),
@@ -606,4 +603,54 @@ fn req_sec_013_wipe_clears_staged_values_and_a_faulted_state() {
     assert_eq!(faulted.state(), ProvisioningState::Faulted);
     faulted.wipe();
     assert_eq!(faulted.state(), ProvisioningState::Unprovisioned);
+}
+
+// --- Secrets are released once the Wi-Fi session owns its copy (REQ-RAII-006) ------------------------------
+
+#[test]
+fn req_raii_006_a_personal_passphrase_is_released_and_the_rest_is_kept() {
+    let mut provisioning = locked();
+    let Some(before) = provisioning.config().cloned() else {
+        panic!("a committed device has a configuration");
+    };
+    assert!(!before.password.is_empty());
+    assert!(provisioning.release_secrets());
+    let Some(after) = provisioning.config() else {
+        panic!("the configuration must stay");
+    };
+    assert!(after.password.is_empty());
+    assert_eq!(after.ssid, before.ssid);
+    assert_eq!(after.mode, before.mode);
+    assert_eq!(after.telemetry_url, before.telemetry_url);
+    assert_eq!(provisioning.state(), ProvisioningState::Locked);
+}
+
+#[test]
+fn req_raii_006_releasing_twice_does_nothing_the_second_time() {
+    let mut provisioning = locked();
+    assert!(provisioning.release_secrets());
+    assert!(!provisioning.release_secrets());
+}
+
+#[test]
+fn req_raii_006_nothing_is_released_when_nothing_is_committed() {
+    let mut unprovisioned = Provisioning::new();
+    stage_all(&mut unprovisioned);
+    assert!(!unprovisioned.release_secrets());
+    // The staged values are untouched: the device can still be committed.
+    assert!(unprovisioned.commit(|_| Ok::<(), ()>(())).is_ok());
+
+    let mut faulted = Provisioning::from_stored(true, None, None, None, None);
+    assert!(!faulted.release_secrets());
+    assert_eq!(faulted.state(), ProvisioningState::Faulted);
+}
+
+#[test]
+fn req_raii_006_a_personality_reset_still_works_after_a_release() {
+    let mut provisioning = locked();
+    assert!(provisioning.release_secrets());
+    provisioning.wipe();
+    assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
+    stage_all(&mut provisioning);
+    assert!(provisioning.commit(|_| Ok::<(), ()>(())).is_ok());
 }

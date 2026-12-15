@@ -1,7 +1,7 @@
 //! Unit tests: the factory-reset button-hold timer (REQ-SEC-008, REQ-SEC-014).
 
-use esp32c6_freertos_demo::contract::{HMI_PERIOD_MS, RESET_HOLD_MS, RESET_HOLD_STEP_MAX_MS};
-use esp32c6_freertos_demo::reset::HoldTimer;
+use esp32c6_embassy_demo::contract::{HMI_PERIOD_MS, RESET_HOLD_MS, RESET_HOLD_STEP_MAX_MS};
+use esp32c6_embassy_demo::reset::HoldTimer;
 
 #[test]
 fn req_sec_008_hold_fires_exactly_once_when_the_threshold_is_reached() {

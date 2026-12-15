@@ -5,15 +5,15 @@
 mod common;
 
 use common::pki;
-use esp32c6_freertos_demo::config::{ConfigError, normalize_identity};
-use esp32c6_freertos_demo::der::{
-    KeyProtection, Prf, PublicKeyKind, SignatureKind, summarize_certificate,
-    summarize_encrypted_pkcs8,
+use esp32c6_embassy_demo::config::{ConfigError, normalize_identity};
+use esp32c6_embassy_demo::der::{
+    EcKeyError, Pkcs8Protection, Prf, PublicKeyKind, SignatureKind, parse_pkcs8_ec_key,
+    summarize_certificate, summarize_encrypted_pkcs8,
 };
-use esp32c6_freertos_demo::enterprise::{
+use esp32c6_embassy_demo::enterprise::{
     validate_chain, validate_identity, validate_key, validate_key_passphrase,
 };
-use esp32c6_freertos_demo::pem::{
+use esp32c6_embassy_demo::pem::{
     PemError, base64_decode, is_pem_text_byte, normalize_pem, parse_blocks, split_first_block,
 };
 
@@ -285,7 +285,7 @@ fn req_ent_002_the_key_protection_summary_is_exact() {
     };
     assert_eq!(
         summarize_encrypted_pkcs8(&blocks[0].der),
-        Some(KeyProtection::Pbes2 {
+        Some(Pkcs8Protection::Pbes2 {
             prf: Prf::Sha384,
             iterations: 10_000,
             aes256_cbc: true,
@@ -296,7 +296,7 @@ fn req_ent_002_the_key_protection_summary_is_exact() {
     };
     assert_eq!(
         summarize_encrypted_pkcs8(&weak[0].der),
-        Some(KeyProtection::Pbes2 {
+        Some(Pkcs8Protection::Pbes2 {
             prf: Prf::Sha384,
             iterations: 10_000,
             aes256_cbc: false,
@@ -369,4 +369,72 @@ fn req_prov_013_the_identity_is_printable_ascii_without_spaces() {
         );
     }
     assert_eq!(normalize_identity("  device-0001@example.test \r\n"), "device-0001@example.test");
+}
+
+// --- The iteration cap and the decrypted key (REQ-ENT-002, REQ-VAULT-004) -------------------------------------
+
+#[test]
+fn req_ent_002_the_iteration_count_must_be_within_the_range_the_device_can_run() {
+    assert_eq!(validate_key(&normalize_pem(&pki::key_max_iterations())), Ok(()));
+    assert_eq!(
+        validate_key(&normalize_pem(&pki::key_hostile_iterations())),
+        Err(ConfigError::KeyProtection)
+    );
+    assert_eq!(
+        validate_key(&normalize_pem(&pki::key_low_iterations())),
+        Err(ConfigError::KeyProtection)
+    );
+}
+
+#[test]
+fn req_vault_004_a_certificate_reports_its_public_point() {
+    let Ok(blocks) = parse_blocks(&normalize_pem(pki::LEAF), 1) else {
+        panic!("the leaf must parse");
+    };
+    let Some(summary) = summarize_certificate(&blocks[0].der) else {
+        panic!("the certificate must parse");
+    };
+    assert_eq!(summary.public_point.len(), 97);
+    assert_eq!(summary.public_point.first(), Some(&4u8));
+    assert_eq!(summary.public_point, common::hex(pki::LEAF_PUBLIC_POINT_HEX).as_slice());
+}
+
+#[test]
+fn req_vault_004_a_decrypted_p384_key_is_recognised_with_or_without_its_public_point() {
+    let plain = common::hex(pki::KEY_GOOD_DER_HEX);
+    assert_eq!(parse_pkcs8_ec_key(&plain).map(|key| key.public_point), Ok(None));
+    let with_public = common::hex(pki::KEY_WITH_PUBLIC_DER_HEX);
+    let leaf_point = common::hex(pki::LEAF_PUBLIC_POINT_HEX);
+    assert_eq!(
+        parse_pkcs8_ec_key(&with_public).map(|key| key.public_point),
+        Ok(Some(leaf_point.as_slice()))
+    );
+}
+
+#[test]
+fn req_vault_004_a_structure_that_is_not_a_p384_key_is_refused_by_kind() {
+    let plain = common::hex(pki::KEY_GOOD_DER_HEX);
+    // Garbage, truncations and trailing bytes: a wrong passphrase looks like this.
+    assert_eq!(parse_pkcs8_ec_key(&[]).err(), Some(EcKeyError::Structure));
+    assert_eq!(parse_pkcs8_ec_key(&[0x30, 0x03, 0x02, 0x01, 0x00]).err(), Some(EcKeyError::Structure));
+    for cut in 0..plain.len() {
+        assert!(parse_pkcs8_ec_key(&plain[..cut]).is_err(), "cut at {cut}");
+    }
+    let mut trailing = plain.clone();
+    trailing.push(0);
+    assert_eq!(parse_pkcs8_ec_key(&trailing).err(), Some(EcKeyError::Structure));
+    // The same structure on another curve: the last byte of the secp384r1 OID changed.
+    let oid = [0x2b, 0x81, 0x04, 0x00, 0x22];
+    let Some(at) = plain.windows(5).position(|window| window == oid) else {
+        panic!("the OID must be in the DER");
+    };
+    let mut other_curve = plain.clone();
+    other_curve[at + 4] = 0x0a;
+    assert_eq!(parse_pkcs8_ec_key(&other_curve).err(), Some(EcKeyError::Curve));
+    // Flipping any byte never panics.
+    for position in 0..plain.len() {
+        let mut damaged = plain.clone();
+        damaged[position] ^= 0xff;
+        let _ = parse_pkcs8_ec_key(&damaged);
+    }
 }

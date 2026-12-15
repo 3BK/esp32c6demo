@@ -5,15 +5,15 @@
 mod common;
 
 use common::{HTTPS_URL, SSID, hex_psk, locked, passphrase, stage_all, stage_text};
-use esp32c6_freertos_demo::config::{ConfigField, Provisioning, ProvisioningState, WifiMode};
-use esp32c6_freertos_demo::contract::{
+use esp32c6_embassy_demo::config::{ConfigField, Provisioning, ProvisioningState, WifiMode};
+use esp32c6_embassy_demo::contract::{
     DEVICE_ID, INDICATOR_FAULT_MS, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS,
 };
-use esp32c6_freertos_demo::status::{
+use esp32c6_embassy_demo::status::{
     WifiSecurity, format_status, format_wifi_status, indicator_half_period_ms, indicator_level,
     select_security,
 };
-use esp32c6_freertos_demo::telemetry::{
+use esp32c6_embassy_demo::telemetry::{
     build_telemetry_payload, is_success_status, redact_url, should_post_telemetry,
 };
 
@@ -90,17 +90,17 @@ fn req_sta_001_locked_and_faulted_status() {
 
 #[test]
 fn req_sta_001_an_enterprise_mode_reports_its_own_missing_fields() {
-    let mut provisioning = Provisioning::new();
+    let mut provisioning = common::enterprise_ready();
     stage_text(&mut provisioning, ConfigField::Mode, "wpa3-enterprise");
     assert_eq!(
         format_status(&provisioning, false, None),
-        "unprovisioned:missing:ssid,identity,chain,key,keypass,url"
+        "unprovisioned:missing:ssid,kek,identity,chain,key,keypass,url"
     );
     stage_text(&mut provisioning, ConfigField::Ssid, SSID);
     stage_text(&mut provisioning, ConfigField::Identity, "device-0001@example.test");
     assert_eq!(
         format_status(&provisioning, false, None),
-        "unprovisioned:missing:chain,key,keypass,url"
+        "unprovisioned:missing:kek,chain,key,keypass,url"
     );
 }
 
@@ -117,7 +117,7 @@ fn req_sta_001_mixed_credentials_are_reported_as_such() {
 
 #[test]
 fn req_sta_001_a_locked_enterprise_device_reports_wifi_state_only() {
-    let provisioning = common::locked_enterprise("wpa2-enterprise");
+    let (provisioning, _vault) = common::locked_enterprise("wpa2-enterprise");
     assert_eq!(
         format_status(&provisioning, false, None),
         "connecting:lab-ap"

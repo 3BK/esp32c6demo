@@ -1,10 +1,10 @@
 //! Unit tests: pairing lock-out and reconnect back-off (REQ-SEC-010, REQ-REL-001).
 
-use esp32c6_freertos_demo::contract::{
+use esp32c6_embassy_demo::contract::{
     MAX_PAIRING_FAILURES, PAIRING_LOCKOUT_BASE_MS, PAIRING_LOCKOUT_MAX_MS, RECONNECT_BASE_MS,
     RECONNECT_MAX_MS,
 };
-use esp32c6_freertos_demo::guard::{Backoff, GuardEvent, PairingGuard};
+use esp32c6_embassy_demo::guard::{Backoff, GuardEvent, PairingGuard};
 
 // --- Pairing lock-out (REQ-SEC-010) -----------------------------------------------------------------
 

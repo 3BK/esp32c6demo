@@ -4,11 +4,11 @@
 mod common;
 
 use common::{hex_psk, passphrase};
-use esp32c6_freertos_demo::config::{
+use esp32c6_embassy_demo::config::{
     normalize_password, normalize_ssid, normalize_telemetry_url, validate_passphrase,
     validate_passphrase_for_mode, validate_ssid, validate_telemetry_url, ConfigError, WifiMode,
 };
-use esp32c6_freertos_demo::contract::{
+use esp32c6_embassy_demo::contract::{
     MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MIN_PASSPHRASE_BYTES,
 };
 
@@ -277,7 +277,7 @@ fn req_prov_003_url_rejects_whitespace_and_non_ascii() {
 }
 
 #[test]
-fn req_prov_003_url_length_limit_matches_nvs_buffer() {
+fn req_prov_003_url_length_limit_matches_the_store_limit() {
     let prefix = "https://telemetry.example.test/";
     let at_limit = format!("{prefix}{}", "a".repeat(MAX_URL_BYTES - prefix.len()));
     assert_eq!(at_limit.len(), MAX_URL_BYTES);

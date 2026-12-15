@@ -3,28 +3,31 @@
 //! `scripts/validate_contracts.py` performs the full, parsed comparison in CI;
 //! this test is an independent, dependency-free guard that runs with `cargo test`.
 
-use esp32c6_freertos_demo::contract::{
+use esp32c6_embassy_demo::contract::{
     ADVERTISED_NAME, ATT_APP_BAD_COMMAND, ATT_APP_CERT_NOT_P384, ATT_APP_CERT_SIGNATURE,
+    ATT_APP_KEK_EXISTS, ATT_APP_KEY_CERT_MISMATCH, ATT_APP_VAULT,
     ATT_APP_CHAIN_INVALID, ATT_APP_CHAIN_ORDER, ATT_APP_CHAIN_TOO_LARGE, ATT_APP_CHAIN_TOO_SHORT,
     ATT_APP_CONTROL_CHARACTER, ATT_APP_CREDENTIAL_MIX, ATT_APP_IDENTITY_INVALID,
     ATT_APP_INCOMPLETE, ATT_APP_KEY_INVALID, ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION,
-    ATT_APP_KEY_TOO_LARGE, ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8, ATT_APP_PASSPHRASE_CHARACTERS,
+    ATT_APP_KEY_TOO_LARGE, ATT_APP_KEYSTORE_INSUFFICIENT, ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8,
+    ATT_APP_PASSPHRASE_CHARACTERS,
     ATT_APP_PASSPHRASE_LENGTH, ATT_APP_PEM_FORMAT, ATT_APP_PERSIST_FAILED, ATT_APP_SSID_TOO_LONG,
     ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS, ATT_APP_URL_INVALID_CHARACTER,
     ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG, ATT_APP_WPA3_PASSPHRASE,
     ATT_INSUFFICIENT_AUTHENTICATION, ATT_INSUFFICIENT_ENCRYPTION, ATT_INVALID_VALUE_LENGTH,
-    ATT_UNLIKELY_ERROR, ATT_WRITE_NOT_PERMITTED, BLE_CONTRACT_VERSION, COMMIT_COMMAND, DEVICE_ID,
+    ATT_UNLIKELY_ERROR, ATT_WRITE_NOT_PERMITTED, BLE_CONTRACT_VERSION, COMMIT_COMMAND, CONFIG_PARTITION_LABEL, DEVICE_ID,
     INDICATOR_FAULT_MS, INDICATOR_GPIO, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS,
-    KEY_ENT_CHAIN, KEY_ENT_KEY, KEY_ENT_KEY_PASS, KEY_PROV_DONE, KEY_TELEMETRY_URL,
+    KEY_ENT_CHAIN, KEY_ENT_SEALED, KEY_PROV_DONE, KEY_TELEMETRY_URL,
     KEY_WIFI_IDENTITY, KEY_WIFI_MODE, KEY_WIFI_PASS, KEY_WIFI_SSID, MAX_BLE_CONNECTIONS,
     MAX_ENT_CERTIFICATES, MAX_ENT_CHAIN_BYTES, MAX_ENT_KEY_BYTES, MAX_IDENTITY_BYTES,
     MAX_KEY_PASSPHRASE_BYTES, MAX_PAIRING_FAILURES, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES,
     MAX_URL_BYTES, MAX_WRITE_BYTES, MIN_ENT_CERTIFICATES, MIN_KEY_PASSPHRASE_BYTES,
     MIN_PASSPHRASE_BYTES, MIN_PBKDF2_ITERATIONS, MODE_WPA2, MODE_WPA2_ENTERPRISE, MODE_WPA3,
-    MODE_WPA3_ENTERPRISE, NVS_NAMESPACE, PAIRING_LOCKOUT_BASE_MS, PAIRING_LOCKOUT_MAX_MS,
+    MODE_WPA3_ENTERPRISE, PAIRING_LOCKOUT_BASE_MS, PAIRING_LOCKOUT_MAX_MS,
     PROV_SERVICE_UUID, PSK_HEX_BYTES, RESET_BUTTON_GPIO, RESET_HOLD_MS, TELEMETRY_CONTRACT_VERSION,
 };
-use esp32c6_freertos_demo::gatt::Characteristic;
+use esp32c6_embassy_demo::gatt::Characteristic;
+use esp32c6_embassy_demo::keystore::KeyProtection;
 
 const BLE_CONTRACT: &str = include_str!("../contracts/ble-provisioning-contract.json");
 const TELEMETRY_CONTRACT: &str = include_str!("../contracts/http-telemetry-contract.json");
@@ -38,15 +41,14 @@ fn req_con_001_ble_contract_lists_every_identifier() {
     for value in [
         ADVERTISED_NAME,
         DEVICE_ID,
-        NVS_NAMESPACE,
+        CONFIG_PARTITION_LABEL,
         KEY_WIFI_SSID,
         KEY_WIFI_PASS,
         KEY_WIFI_MODE,
         KEY_TELEMETRY_URL,
         KEY_WIFI_IDENTITY,
         KEY_ENT_CHAIN,
-        KEY_ENT_KEY,
-        KEY_ENT_KEY_PASS,
+        KEY_ENT_SEALED,
         KEY_PROV_DONE,
         PROV_SERVICE_UUID,
         MODE_WPA3,
@@ -121,7 +123,7 @@ fn req_con_001_indicator_matches() {
 
 #[test]
 fn req_con_001_att_error_codes_match() {
-    let codes: [(&str, u8); 33] = [
+    let codes: [(&str, u8); 37] = [
         ("writeNotPermitted", ATT_WRITE_NOT_PERMITTED),
         (
             "insufficientAuthentication",
@@ -158,6 +160,10 @@ fn req_con_001_att_error_codes_match() {
         ("keyProtection", ATT_APP_KEY_PROTECTION),
         ("keyPassphrase", ATT_APP_KEY_PASSPHRASE),
         ("credentialMix", ATT_APP_CREDENTIAL_MIX),
+        ("keystoreInsufficient", ATT_APP_KEYSTORE_INSUFFICIENT),
+        ("kekExists", ATT_APP_KEK_EXISTS),
+        ("vault", ATT_APP_VAULT),
+        ("keyCertMismatch", ATT_APP_KEY_CERT_MISMATCH),
     ];
     for (name, value) in codes {
         assert!(
@@ -224,5 +230,48 @@ fn req_con_001_enterprise_algorithms_are_declared() {
         "WPA3-Enterprise 192-bit",
     ] {
         assert!(BLE_CONTRACT.contains(needle), "missing {needle}");
+    }
+}
+
+#[test]
+fn req_con_001_the_key_store_policy_is_declared() {
+    for level in KeyProtection::ALL {
+        assert!(
+            BLE_CONTRACT.contains(&quoted(level.as_str())),
+            "missing level {level}"
+        );
+    }
+    assert!(BLE_CONTRACT.contains("\"requiredByDefault\": \"hw-sealed\""));
+    assert!(BLE_CONTRACT.contains("\"insecure-lab\": \"none\""));
+    assert!(!BLE_CONTRACT.contains("allow-software-key"));
+    assert!(!BLE_CONTRACT.contains("encrypted-at-rest"));
+    assert!(BLE_CONTRACT.contains("docs/KEY-PROTECTION.md"));
+}
+
+#[test]
+fn req_con_001_the_vault_and_kek_blocks_match_the_code() {
+    use esp32c6_embassy_demo::contract::{
+        KEK_INIT_COMMAND, MAX_PBKDF2_ITERATIONS, MAX_SEALED_DER_BYTES, VAULT_IV_BYTES,
+        VAULT_KEK_BYTES, VAULT_TAG_BYTES,
+    };
+    use esp32c6_embassy_demo::vault::{RECORD_MAGIC, RECORD_SUITE, RECORD_VERSION};
+    let magic = core::str::from_utf8(&RECORD_MAGIC).unwrap_or("");
+    for needle in [
+        format!("\"recordMagic\": \"{magic}\""),
+        format!("\"recordVersion\": {RECORD_VERSION}"),
+        format!("\"cipherSuite\": {RECORD_SUITE}"),
+        format!("\"initCommand\": \"{KEK_INIT_COMMAND}\""),
+        format!("\"commandValue\": \"{KEK_INIT_COMMAND}\""),
+        format!("\"pbkdf2MaxIterations\": {MAX_PBKDF2_ITERATIONS}"),
+        format!("\"maxSealedDerBytes\": {MAX_SEALED_DER_BYTES}"),
+        format!("\"vaultKekBytes\": {VAULT_KEK_BYTES}"),
+        format!("\"vaultIvBytes\": {VAULT_IV_BYTES}"),
+        format!("\"vaultTagBytes\": {VAULT_TAG_BYTES}"),
+        format!("\"sealedKey\": \"{KEY_ENT_SEALED}\""),
+        "\"aead\": \"AES-256-GCM\"".to_string(),
+        "\"neverReadable\": true".to_string(),
+        "\"singleUse\": true".to_string(),
+    ] {
+        assert!(BLE_CONTRACT.contains(&needle), "missing {needle}");
     }
 }
