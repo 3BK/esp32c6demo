@@ -5,9 +5,9 @@
 //! (`riscv32imac-unknown-none-elf`). On any other target this binary is a stub, which lets
 //! `cargo test` and `cargo clippy` run on a normal build host.
 //!
-//! The `unsafe_code` lint is allowed here only because the `esp-hal` entry macro and the
-//! `esp_app_desc!` macro expand to `unsafe` attributes. No `unsafe` is written in this crate's own
-//! firmware code; `scripts/validate_contracts.py` checks that.
+//! The `unsafe_code` lint is allowed here because the `esp-hal` entry macro and the `esp_app_desc!`
+//! macro expand to `unsafe` attributes. The only `unsafe` written in this crate is the C library shim
+//! `src/fw/libc_shim.rs` (`memchr` for the Mbed TLS C code); `scripts/validate_contracts.py` checks that.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 #![allow(unsafe_code)]
