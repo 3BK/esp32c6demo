@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+use embedded_storage::nor_flash::NorFlash;
 
 use crate::config::{DeviceConfig, Provisioning, StoredValues, stored_values_match};
 use crate::contract::{
