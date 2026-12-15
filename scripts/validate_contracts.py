@@ -40,7 +40,7 @@ REQUIRED_FILES = (
     "src/lib.rs", "src/main.rs", "src/config.rs", "src/contract.rs", "src/der.rs", "src/enterprise.rs",
     "src/gatt.rs", "src/guard.rs", "src/keystore.rs", "src/pbes2.rs", "src/pem.rs", "src/reset.rs",
     "src/secret.rs", "src/status.rs", "src/telemetry.rs", "src/txn.rs", "src/vault.rs",
-    "src/hmac_vault.rs", "src/kvstore.rs", "src/watchdog.rs", "src/clock.rs",
+    "src/hmac_vault.rs", "src/kvstore.rs", "src/watchdog.rs", "src/clock.rs", "src/partition_table.rs",
     "src/fw/mod.rs", "src/fw/boot.rs", "src/fw/shared.rs", "src/fw/storage.rs", "src/fw/vault_hw.rs",
     "src/fw/ble.rs", "src/fw/wifi.rs", "src/fw/telemetry.rs", "src/fw/https.rs", "src/fw/hmi.rs",
     "src/fw/control.rs", "src/fw/supervisor.rs",
