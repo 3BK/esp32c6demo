@@ -14,8 +14,8 @@
 //! Gatt, PairingComplete}`, `GattEvent::{Read, Write}`, `event.handle()`, `event.data()`,
 //! `event.accept()`, `event.reject(..)`, `Connection::{request_security, security_level,
 //! set_bondable}` (a connection is not bondable by default, REQ-SEC-012).
-//! Corrected from the first firmware build (trouble-host 0.7): `HostResources` takes the controller type
-//! first; `Host` is not in the prelude; `notify` takes a third `bool`; the raw bytes of a `WriteEvent` are
+//! Corrected from the first firmware builds (trouble-host 0.7): `HostResources` takes the controller type
+//! first; `build()` returns the stack, whose `peripheral()` and `runner()` are methods; `notify` takes a third `bool`; the raw bytes of a `WriteEvent` are
 //! private; `AdStructure` has no `ServiceUuids128` (the payloads are now built by
 //! `gatt::encode_advertisement` / `encode_scan_response`, tested on the host).
 //! UNVERIFIED: `WriteEvent::value(&characteristic)`, the meaning of `notify`'s `bool`, `stack.set_io_capabilities`, `IoCapabilities::DisplayOnly`, the passkey event
@@ -337,10 +337,11 @@ pub async fn ble_task(shared: &'static Shared, controller: BleController) {
     > = HostResources::new();
     let stack = trouble_host::new(controller, &mut resources).set_random_address(address);
     stack.set_io_capabilities(IoCapabilities::DisplayOnly);
-    // `Host` is not in the 0.7 prelude; its fields are used without naming the type.
-    let host = stack.build();
-    let mut peripheral = host.peripheral;
-    let runner = host.runner;
+    // trouble-host 0.7: `build()` gives back the stack; the peripheral and the runner are taken from it
+    // through methods (the compiler's report on the second firmware build).
+    let built = stack.build();
+    let mut peripheral = built.peripheral();
+    let runner = built.runner();
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: ADVERTISED_NAME,
         appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
