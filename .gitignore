@@ -1,13 +1,8 @@
-# Build output
+## Build output
 /target
-.embuild
 dist/
 
-# Generated ESP-IDF configuration
-sdkconfig
-sdkconfig.old
-
-# Backups, coverage, editors, OS
+## Backups, coverage, editors, OS
 *.bak
 *.lcov
 /coverage/
@@ -15,10 +10,11 @@ sdkconfig.old
 .idea/
 .DS_Store
 
-# Never commit secrets or key material
+## Never commit secrets or key material
 .env
 .env.*
 *.pem
+!certs/collector-ca.pem
 *.key
 *.p12
 *.pfx
