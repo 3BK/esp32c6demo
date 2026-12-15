@@ -26,6 +26,9 @@ telemetry sample to the target.
 > ([docs/STPA-ANALYSIS.md](docs/STPA-ANALYSIS.md)). Read [Security and compliance](docs/SECURITY-AND-COMPLIANCE.md)
 > before using it beyond a lab.
 >
+> **Known gaps after the first firmware build:** mode `wpa3` cannot connect with esp-radio 1.0.0-rc.0 (R49), and
+> telemetry is off until the mbedtls-rs 0.4 TLS configuration is written (R50).
+>
 > **What was and was not verified.** The library (all rules) was checked by a validator script, by Python reference
 > implementations and by a syntax parse; it has **never been compiled or unit-tested** because the environment that
 > produced it had no Rust toolchain. **Nothing in `src/fw/` (the wiring to `esp-hal`, `esp-radio`, `trouble-host` and

@@ -68,8 +68,8 @@ esp-radio = { version = "1.0.0-rc.0", features = ["esp32c6", "wifi", "ble", "uns
 esp-rtos = { version = "0.5", features = ["esp32c6", "embassy", "esp-radio"] }  # resolved 0.5.0
 esp-alloc = "0.12"                                                              # resolved 0.12.0
 esp-println = { version = "0.19", features = ["esp32c6", "log-04"] }            # resolved 0.19.0
-esp-storage = { version = "0.11", features = ["esp32c6"] }                      # resolved 0.11.0
-esp-bootloader-esp-idf = { version = "0.7", features = ["esp32c6"] }            # resolved 0.7.0 (support for the ESP-IDF 2nd-stage bootloader; not ESP-IDF)
+esp-storage = { version = "0.11", features = ["esp32c6", "embedded-storage"] }  # the NorFlash traits need this feature (deprecated upstream)
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32c6"] }            # app descriptor only; the partition table is parsed by src/partition_table.rs
 embassy-executor = "0.10"                                                       # MUST match esp-rtos 0.5 (0.9 here gave two executors)
 embassy-net = { version = "0.9", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }  # 0.8 pulled heapless 0.8.0 (RUSTSEC-2026-0574..0582)
 embassy-time = "0.5.1"                                                          # resolved 0.5.2

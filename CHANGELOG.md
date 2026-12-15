@@ -6,6 +6,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Corrected after the first CI runs (same version)
 
+- **First firmware build** (58 errors against the real APIs of esp-radio 1.0.0-rc.0, trouble-host 0.7, esp-hal 1.3,
+  embassy-sync 0.9, esp-storage 0.11, esp-bootloader-esp-idf 0.7 and mbedtls-rs 0.4):
+  - `esp-storage` needs its `embedded-storage` feature for the `NorFlash` traits; the partition table is now parsed
+    by a new host-tested library module, `src/partition_table.rs` (the bootloader crate's `partitions` module is
+    configured out in 0.7). Tests: `tests/partition_table.rs`.
+  - BLE (`trouble-host` 0.7): `HostResources` takes the controller type; `Host` is not in the prelude; `notify`
+    takes a third argument; a write's value is read through its characteristic. The advertising and scan-response
+    payloads are now built by the library (`gatt::encode_advertisement`, `encode_scan_response`; tests:
+    `tests/advertising.rs`).
+  - Wi-Fi (esp-radio 1.0.0-rc.0): `Interface` is a singleton without lifetime; `WifiController::new` returns the
+    controller; no `start_async` / `stop_async`; **no WPA3-Personal configuration exists, so mode `wpa3` fails
+    closed** (R49).
+  - `embassy-sync` 0.9 `Mutex::lock` passes `&mut T`: the `Cell` accessors are closures now.
+  - `Hmac::new` takes the SHA peripheral too; `mbedtls_rs::Tls::new` takes a random source (esp-hal's TRNG). The
+    TLS session configuration is **not written** for mbedtls-rs 0.4: telemetry is off and refuses before any
+    traffic (R50). Without a TLS context an idle task keeps the telemetry liveness report alive.
+
 - **Dependencies** (from the first `Cargo.lock`): `embassy-executor` 0.9 -> **0.10** (it must be the version `esp-rtos`
   0.5 runs; the lock had both); `trouble-host` 0.8 -> **0.7** (it must use the `bt-hci` 0.9 that `esp-radio` 1.0.0-rc.0
   implements; the lock had `bt-hci` 0.9 and 0.10); `embassy-net` 0.8 -> **0.9** and `heapless` **0.9.4** (removes
