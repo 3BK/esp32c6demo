@@ -28,8 +28,8 @@ fn md5_entry() -> Vec<u8> {
 fn project_table() -> Vec<u8> {
     let mut table = Vec::new();
     table.extend(entry(0x00, 0x00, 0x10000, 0x1F_0000, "factory"));
-    table.extend(entry(TYPE_DATA, 0x40, 0x20_0000, 0x4000, "app_cfg"));
-    table.extend(entry(TYPE_DATA, 0x41, 0x20_4000, 0x1000, "kek_slot"));
+    table.extend(entry(TYPE_DATA, 0x06, 0x20_0000, 0x4000, "app_cfg"));
+    table.extend(entry(TYPE_DATA, 0x06, 0x20_4000, 0x1000, "kek_slot"));
     table.extend(md5_entry());
     table.resize(PARTITION_TABLE_MAX_BYTES, 0xFF);
     table
@@ -41,7 +41,7 @@ fn req_store_004_the_project_partitions_are_found() {
     let Ok(Some(config)) = find_partition(&table, "app_cfg") else {
         panic!("app_cfg is in the table");
     };
-    assert_eq!((config.kind, config.subtype, config.offset, config.size), (TYPE_DATA, 0x40, 0x20_0000, 0x4000));
+    assert_eq!((config.kind, config.subtype, config.offset, config.size), (TYPE_DATA, 0x06, 0x20_0000, 0x4000));
     assert_eq!(config.label(), "app_cfg");
     assert_eq!(config.end(), Some(0x20_4000));
     let Ok(Some(handle)) = find_partition(&table, "kek_slot") else {
@@ -60,9 +60,9 @@ fn req_store_004_a_missing_partition_is_none_not_an_error() {
 
 #[test]
 fn req_store_004_entries_after_the_end_marker_are_ignored() {
-    let mut table = entry(TYPE_DATA, 0x40, 0x20_0000, 0x4000, "app_cfg");
+    let mut table = entry(TYPE_DATA, 0x06, 0x20_0000, 0x4000, "app_cfg");
     table.extend([0xFF; ENTRY_BYTES]);
-    table.extend(entry(TYPE_DATA, 0x41, 0x30_0000, 0x1000, "kek_slot"));
+    table.extend(entry(TYPE_DATA, 0x06, 0x30_0000, 0x1000, "kek_slot"));
     assert_eq!(find_partition(&table, "kek_slot"), Ok(None));
 }
 
@@ -77,20 +77,20 @@ fn req_store_004_a_damaged_table_is_refused_wherever_the_damage_is() {
 
 #[test]
 fn req_store_004_a_duplicate_label_is_refused() {
-    let mut table = entry(TYPE_DATA, 0x40, 0x20_0000, 0x4000, "app_cfg");
-    table.extend(entry(TYPE_DATA, 0x40, 0x30_0000, 0x4000, "app_cfg"));
+    let mut table = entry(TYPE_DATA, 0x06, 0x20_0000, 0x4000, "app_cfg");
+    table.extend(entry(TYPE_DATA, 0x06, 0x30_0000, 0x4000, "app_cfg"));
     table.extend([0xFF; ENTRY_BYTES]);
     assert_eq!(find_partition(&table, "app_cfg"), Err(PartitionTableError::DuplicateLabel));
 }
 
 #[test]
 fn req_store_004_a_full_table_without_end_marker_and_an_overflowing_entry_are_handled() {
-    let table = entry(TYPE_DATA, 0x40, u32::MAX - 1, 0x4000, "app_cfg");
+    let table = entry(TYPE_DATA, 0x06, u32::MAX - 1, 0x4000, "app_cfg");
     let Ok(Some(found)) = find_partition(&table, "app_cfg") else {
         panic!("a table that is exactly full is still read");
     };
     assert_eq!(found.end(), None, "offset + size overflows: no end offset");
-    let mut bad_label = entry(TYPE_DATA, 0x40, 0x20_0000, 0x4000, "");
+    let mut bad_label = entry(TYPE_DATA, 0x06, 0x20_0000, 0x4000, "");
     bad_label[12] = 0xFF; // a label that is not UTF-8 matches nothing
     assert_eq!(find_partition(&bad_label, "app_cfg"), Ok(None));
 }
