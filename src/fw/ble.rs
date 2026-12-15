@@ -335,8 +335,12 @@ pub async fn ble_task(shared: &'static Shared, controller: BleController) {
         CONNECTIONS_MAX,
         L2CAP_CHANNELS_MAX,
     > = HostResources::new();
-    let stack = trouble_host::new(controller, &mut resources).set_random_address(address);
-    stack.set_io_capabilities(IoCapabilities::DisplayOnly);
+    // `set_io_capabilities` takes the builder by value and returns it, so it is chained: as a separate
+    // statement its result (the builder WITH DisplayOnly) would have been dropped and pairing would have
+    // run without the passkey requirement (REQ-SEC-004). The third firmware build caught it as E0382.
+    let stack = trouble_host::new(controller, &mut resources)
+        .set_random_address(address)
+        .set_io_capabilities(IoCapabilities::DisplayOnly);
     // trouble-host 0.7: `build()` gives back the stack; the peripheral and the runner are taken from it
     // through methods (the compiler's report on the second firmware build).
     let built = stack.build();
