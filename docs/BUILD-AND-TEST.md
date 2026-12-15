@@ -3,23 +3,29 @@
 Practice: IEEE 1012 (verification and validation), IEEE 828 (configuration management). Read
 [What was and was not verified](#what-was-and-was-not-verified) before trusting any claim in this package.
 
-## Version baseline (read 2026-12-14)
+## Version baseline (resolved 2026-12-14)
 
-| Item | Value | Source |
-|------|-------|--------|
-| Rust | stable **1.100.1**, edition 2024, target `riscv32imac-unknown-none-elf` (Tier 2) | `rust-toolchain.toml`; `esp-radio` 1.0.0-rc.0 requires Rust 1.100.0 or newer (esp-hal release notes) |
-| `esp-hal` | 1.3 | esp-hal release notes ("esp-radio-v1.0.0-rc.0 requires esp-hal@1.3") |
-| `esp-radio` | 1.0.0-rc.0 (a **release candidate**) | same |
-| `embassy-executor` / `embassy-net` / `embassy-time` | 0.9.0 / 0.8.0 / 0.5.0 | the esp-hal repository's `embassy_dhcp` example |
-| `static_cell`, `log` | 2.1.0, 0.4.17 | same |
-| `esp-rtos`, `esp-alloc`, `esp-println`, `esp-storage`, `esp-bootloader-esp-idf`, `embassy-sync`, `embassy-futures`, `trouble-host`, `mbedtls-rs`, `heapless`, `critical-section` | **unresolved** (`*` in `Cargo.toml`, marked UNVERIFIED) | no network was available |
-| `aes-gcm` | 0.10 line | the API the code is written against; not checked against crates.io |
-| `espflash` | 4.7.0 | carried over from 0.8.0 (checked 2026-12-11) |
-| `cargo-audit` | 0.23.0 | carried over from 0.8.0 |
+The first `Cargo.lock` (390 packages, made by the `generate_lock` run) resolved every requirement. Three of the
+resolved versions were wrong for this firmware and `Cargo.toml` now constrains them; the rest are pinned to what
+was resolved.
 
-**There is no `Cargo.lock`.** The 0.8.0 lock file described ESP-IDF crates and cannot be reused, and the
-environment that produced this package could not resolve the new set. See [Cargo.lock: generated
-once](#cargolock-generated-once).
+| Item | Requirement | Why |
+|------|-------------|-----|
+| Rust | stable **1.100.1**, edition 2024, target `riscv32imac-unknown-none-elf` (Tier 2) | `esp-radio` 1.0.0-rc.0 requires Rust 1.100.0 or newer |
+| `esp-hal` / `esp-radio` / `esp-rtos` | 1.3 / 1.0.0-rc.0 (a **release candidate**) / 0.5 | resolved 1.3.0 / 1.0.0-rc.0 / 0.5.0 |
+| `embassy-executor` | **0.10** | `esp-rtos` 0.5 runs embassy-executor 0.10. The first lock had 0.9.1 *and* 0.10.0: our tasks would have been built for a different executor than the one that runs them |
+| `trouble-host` | **0.7** | `esp-radio` 1.0.0-rc.0 implements the controller traits of `bt-hci` 0.9. `trouble-host` 0.8 (the first lock) uses `bt-hci` 0.10, so the host and the controller would not match; 0.7 uses `bt-hci` 0.9 (its manifest on GitHub) |
+| `embassy-net` | **0.9** | 0.8 pulled `heapless` 0.8.0 with eight RustSec "unsound" advisories; 0.9 uses `heapless` 0.9 (as the esp-hal `embassy_dhcp` example does) |
+| `heapless` | **0.9.4** | the first release without RUSTSEC-2026-0574 to -0582 |
+| `embassy-time` / `embassy-sync` / `embassy-futures` | 0.5.1 / 0.9 / 0.1 | resolved 0.5.2 / 0.9.0 / 0.1.2 |
+| `esp-alloc` / `esp-println` / `esp-storage` / `esp-bootloader-esp-idf` | 0.12 / 0.19 / 0.11 / 0.7 | resolved |
+| `mbedtls-rs` | 0.4 | resolved 0.4.0. Its `mbedtls-rs-sys` 0.4 lists `esp-idf-sys`, `embuild`, `bindgen` and `cmake` (build tooling and an ESP-IDF target); the firmware job's forbidden-dependency step shows whether any of it is built for this target |
+| `aes-gcm`, `static_cell`, `critical-section`, `log` | 0.10, 2.1, 1.2, 0.4.17 | resolved 0.10.3, 2.1.1, 1.2.0, 0.4.35 |
+| `espflash` / `cargo-audit` | 4.7.0 / 0.23.0 | carried over from 0.8.0 |
+
+**`Cargo.lock` must be generated again** after this change (the requirements moved): delete it, run the workflow with
+`generate_lock`, commit the artifact. `scripts/validate_contracts.py` fails if the lock has two versions of
+`embassy-executor`, `bt-hci`, `esp-hal`, `esp-radio`, `embassy-time` or `embassy-net-driver`.
 
 ## The toolchain and the target
 
@@ -121,7 +127,7 @@ acceptance test; STPA kept consistent by the validator.
 
 | Symptom | Likely cause |
 |---------|--------------|
-| `cargo fw` fails to resolve | no `Cargo.lock` and `*` requirements: see [Cargo.lock: generated once](#cargolock-generated-once) |
+| `cargo ... --locked` fails: "the lock file needs to be updated" | `Cargo.toml` changed since `Cargo.lock` was made: regenerate it, see [Cargo.lock: generated once](#cargolock-generated-once) |
 | Errors in `src/fw/*.rs` about names that do not exist | expected on the first build; each file's header lists what was **not** verified, and [BLE-LAYER.md](BLE-LAYER.md#identifiers-to-check-first-when-a-build-fails) lists the BLE names |
 | `undefined symbol` or a linker error about `linkall.x` | `.cargo/config.toml` rustflags are not applied: build with `cargo fw`, not `cargo build` |
 | The device parks at boot with "the partition table is unusable" | flashed without `partitions.csv` (`espflash ... --partition-table partitions.csv`) |

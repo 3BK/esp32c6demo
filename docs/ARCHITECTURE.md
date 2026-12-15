@@ -144,7 +144,7 @@ BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/UART, JTAG a
 | Rust | stable 1.100.1, edition 2024 | `esp-radio` 1.0.0-rc.0 asks for 1.100.0 or newer (esp-hal release notes) |
 | Target | `riscv32imac-unknown-none-elf` | Tier 2; used by the esp-hal examples |
 | HAL, RTOS, radio | `esp-hal` 1.3, `esp-rtos` (Embassy feature), `esp-radio` 1.0.0-rc.0 | esp-hal repository and release notes, read 2026-12-14 |
-| Executor, network, time | `embassy-executor` 0.9.0, `embassy-net` 0.8.0, `embassy-time` 0.5.0 | the versions in the esp-hal examples |
+| Executor, network, time | `embassy-executor` 0.10 (the one `esp-rtos` 0.5 runs), `embassy-net` 0.9, `embassy-time` 0.5 | the first `Cargo.lock`, corrected; [BUILD-AND-TEST.md](BUILD-AND-TEST.md#version-baseline-resolved-2026-12-14) |
 | BLE host | `trouble-host` | the esp-hal `bas_peripheral` example |
 | TLS | `mbedtls-rs` (Mbed TLS 3.x, `no_std` + `alloc`) | its README; C code underneath (R46) |
 | Bootloader | the ESP-IDF second-stage bootloader that `espflash` writes | `esp-bootloader-esp-idf` and `esp_app_desc!` in the examples |
