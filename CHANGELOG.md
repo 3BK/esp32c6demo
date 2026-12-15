@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Corrected after the first CI runs (same version)
 
+- **Image** (fifth build: firmware built and linked): `espflash save-image` (espflash 4.7, esp-idf-part 0.6) panicked
+  reading `partitions.csv`; the two data partitions used the custom subtypes 0x40 / 0x41 and now use the standard
+  subtype `undefined`. The firmware never checked the subtype.
+
 - **Firmware link** (fourth build: compilation succeeded): the Mbed TLS C code needs the C function `memchr`, which a
   bare-metal target does not have (`undefined symbol: memchr` in `x509.c`). It is provided by
   `src/fw/libc_shim.rs`, the only `unsafe` code in the crate; the validator allows `unsafe` there alone and requires a
