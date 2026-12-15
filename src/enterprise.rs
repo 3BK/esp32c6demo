@@ -92,10 +92,10 @@ pub fn validate_chain(pem: &str) -> Result<usize, ConfigError> {
         }
     }
     for pair in summaries.windows(2) {
-        if let [certificate, issuer] = pair {
-            if certificate.issuer != issuer.subject {
-                return Err(ConfigError::ChainOrder);
-            }
+        if let [certificate, issuer] = pair
+            && certificate.issuer != issuer.subject
+        {
+            return Err(ConfigError::ChainOrder);
         }
     }
     Ok(blocks.len())
