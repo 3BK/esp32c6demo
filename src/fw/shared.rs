@@ -153,10 +153,6 @@ impl Shared {
         )
     }
 
-    /// Wait until a connection has ended (or the caller's timeout elapses first).
-    pub async fn wait_connection_ended(&self) {
-        self.connection_ended.wait().await;
-    }
 }
 
 /// One BLE connection. Dropping it - when the client leaves, when the connection is replaced, when the

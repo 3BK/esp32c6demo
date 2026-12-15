@@ -20,6 +20,7 @@ pub mod ble;
 pub mod control;
 pub mod hmi;
 pub mod https;
+pub mod libc_shim;
 pub mod shared;
 pub mod storage;
 pub mod supervisor;
