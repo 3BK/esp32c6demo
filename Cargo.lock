@@ -1460,7 +1460,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2799898c6cd8e92aa1ec2cc77337717d8c5535c8228b4aa48c998f608a12981"
 dependencies = [
  "document-features",
- "embedded-storage",
  "esp-hal",
  "esp-hal-procmacros",
  "esp-metadata-generated",

@@ -6,6 +6,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ### Corrected after the first CI runs (same version)
 
+- **Firmware link** (fourth build: compilation succeeded): the Mbed TLS C code needs the C function `memchr`, which a
+  bare-metal target does not have (`undefined symbol: memchr` in `x509.c`). It is provided by
+  `src/fw/libc_shim.rs`, the only `unsafe` code in the crate; the validator allows `unsafe` there alone and requires a
+  `SAFETY:` comment on every block. Also: `set_io_capabilities` is chained into the BLE stack builder (as a separate
+  statement its result was dropped, so pairing would not have required the passkey); `Stack::peripheral()` and
+  `runner()` are methods; an unused method and two unused imports/mutables removed.
+
 - **First firmware build** (58 errors against the real APIs of esp-radio 1.0.0-rc.0, trouble-host 0.7, esp-hal 1.3,
   embassy-sync 0.9, esp-storage 0.11, esp-bootloader-esp-idf 0.7 and mbedtls-rs 0.4):
   - `esp-storage` needs its `embedded-storage` feature for the `NorFlash` traits; the partition table is now parsed
