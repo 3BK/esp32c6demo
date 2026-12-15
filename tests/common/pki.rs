@@ -267,3 +267,118 @@ pub fn key_unencrypted() -> String {
 pub fn key_legacy() -> String {
     armor(&["EC PRIV", "ATE KEY"].concat(), KEY_LEGACY_BODY)
 }
+
+// --- Keys added for the vault tests (0.8.0): all protected with PBES2 / PBKDF2 / AES-256-CBC
+// using PASSPHRASE. Generated with OpenSSL 3 for these tests; none of them protects anything real.
+
+/// An EC P-256 key: refused (the curve).
+const KEY_P256_BODY: &str = "MIGzMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAFSPWZ1j71hNLEVgPu
+o8oHAgInEDAMBggqhkiG9w0CCgUAMB0GCWCGSAFlAwQBKgQQIETxg0iphg2rYYk1
+HGpTigRQ1qAoFj9SUW3hutCLlMLFpobufTrGtS0+11YygGut9OvBLihtyWC7X75j
+yeaztIKHQjCTuoYnmmzhUio6o1vhABzNOcc6Gqsl4GB1OvKsloM=
+";
+/// A valid P-384 key that does NOT belong to LEAF and has no embedded public point, so the device
+/// cannot tell (the off-device pre-flight script can).
+const KEY_OTHER_BODY: &str = "MIHDMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBDg3/Zka/mAFPKiwocX
+Or40AgInEDAMBggqhkiG9w0CCgUAMB0GCWCGSAFlAwQBKgQQo9g1KIwr4qTNHpmO
+JiKRwQRgYKy1vJDJvtJ2I4mP7GH/07f34U1Jp0KjbvPbbjSu7oxNHIGGaS/r2kh/
+OW7/fpMv72Ey3903NoSQ50PDFSCVnIUroKO5pdoZjFuzeXF50bCbbtw/r/GEeo3U
+tupH+nST
+";
+/// PBKDF2 with 20001 iterations: one more than the device accepts.
+const KEY_HOSTILE_ITER_BODY: &str = "MIHDMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBCNeDb9fL6uPK6whOD6
+XOadAgJOITAMBggqhkiG9w0CCgUAMB0GCWCGSAFlAwQBKgQQQfGFzAe0wp2M1dgc
+gOhnlwRg6CL4k97KjBB/uaOrVywKnnGvK/TVzJLSb8bSEw3UvAiMJpTPk/KwM2KM
+MGNsF8J21wltuTOeKAKuT98qXNB9vJxyLrkuVhdPLxVP5sUbITDulGi++KyXcq6O
+1QgxwjXw
+";
+/// PBKDF2-HMAC-SHA-512 with exactly the highest accepted iteration count (20000).
+const KEY_MAX_ITER_BODY: &str = "MIHDMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBKXO/ZZG6nchxULLne
+5CeAAgJOIDAMBggqhkiG9w0CCwUAMB0GCWCGSAFlAwQBKgQQXLMnGGafQTaBdY1y
+t3HEDARgW0g/odzuO6lQ5UFddVn3in3iEjlCTvKDqDXBt2SLLrtFZe6aEpIhYVFq
+odXmNR+Dh9qjwxYoWcE+KOVdGmAtYlQYuCoOsMzbd4NktjeG9kO82ptk7QQMj6Yg
+Zm3t5DBE
+";
+/// LEAF's key with its public point embedded: the device can check it against the certificate.
+const KEY_WITH_PUBLIC_BODY: &str = "MIIBJDBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQCH6mVVc2dowjFgs6
+MjtNBwICJxAwDAYIKoZIhvcNAgoFADAdBglghkgBZQMEASoEEEcBLH0vcDotg0Wl
+2ceL/VEEgcCVjl2+j+rMJs4I2VQmvZG7zCtGQ3FcnNZpUXu7ETElub2SNVsq91NA
+qP2tdYOQbXFqQQ73gZB5RL8UfnEW5+owO/c+SzgFYdB7BsG+MnisI9e5mZn7HKWw
+DamkJLh2yyLclqXrDCouMcNFVFMsyu4G6zMN+4MKOm4rZdWwhmibESx008TtXpIE
+1bUksiAU1lbK8szujwO09MdayfNm4ol8qitcFE6mnJSCL4BF8358F8A/82UNXe7d
+Xkozw0ZH6YA=
+";
+/// LEAF's scalar with the public point of ANOTHER key embedded: the device refuses it.
+const KEY_WRONG_PUBLIC_BODY: &str = "MIIBJDBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQWnrRDcy5+4W+K0Iv
+LAsBYgICJxAwDAYIKoZIhvcNAgoFADAdBglghkgBZQMEASoEEBOu/M8Fgx356QFT
+YOGn7egEgcDRk+wEVFSY8raj2UYoW2vq5c7vgK3u/muyvSt9jgQdP6EhuC7XWUcm
+g9PY0Y5Pie1XF5V53npB4nYXTBpaa+h4m+YJr5bXEfM+0ZE0Q5OVYPr0kQY/Ufya
+LWAAb9Y8Xl/HiLibuYTairuJTnAeN+WW5X8vjMcrW7lnywu8glqSjJ3EwSxKqkS4
+hmtShcHxpogirSk1iR00BpdgprDqjEyNV/y/XFG0LNqWTK1d49HoqsJL5mpNvQ9Y
+WH+DyUTwYNo=
+";
+/// An RSA key: refused (not an EC key).
+const KEY_RSA_BODY: &str = "MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQ22IvWme9xvikfp5r
+3dCragICJxAwDAYIKoZIhvcNAgoFADAdBglghkgBZQMEASoEEPR16UPK1BHJfzNw
++J+IOk4EggTQdhyfJRK+av2qePCWs89cBR8Msg/MZT5U0oAjmWM3YpWpk1Kh4Fct
+qrPnHfCxeRDQ/WGTI1cYJi5F7uJRCvqJmM0tCJl5h5qF5Npvod2+6tiv0Km/YwOs
+5YqpfhxrAZDX7p1swvofSZTWQlL1A/st4dfPKCoP/r4RdeBj0PqZdc3K9ahzWEvq
+Ne5jJNxne6R5xYG/0OZeS60w7HYXjz54YsOg786rcO3CV8Ck7vEr3L6FeZ/KtVpd
+pUlkWRnxUtYdpBi1s0VoeZGM/McgS+og+S9VN9MV2in8Ag7x+1O4t0quBe7Ujmwe
+V4HSUNPXcYylnK9yzmgsubAKs/EhYp3od9wUt6dd0SuGL2rhJ8QDxHu3fPDHulbS
+rNR0FONiY2SSZvUDX5d214JX2MEXNKAsHypwp8DipeIIass3xkBq0FBFAegGhvm8
+C2Y5dLsdI6MEE8R65DUjuFThKMYFCkHmovB8gKgQIl6iCCaIJmk36fUjxzwSMj+V
++1rfgpHbLFyVxGPV9EcKfuUy/Y8NhwGlevNojFt1qtS4Xs2FBcn+6NeZ4MXIn62y
+4ea5JWpYunqa3Rfloh1hjmeX79nXMESdm0O3MLqLDvUhdVf2p8QQl035yCA8Oq2D
+X6jxJoLPPCA5r9/4usn/3JP4+Cw9ix634cgd9jeBqs4hl/fIYL0s2PIS6Zu+6FrW
+0QSg4av9dxJNXZ54LkHAOA+bWdKbbc5f4NWw/kUyszUukEpZT72zYBXRpL6HOQs7
+AyvQwhhKd8H1cdMfXBCqI34UO56vXdU07c2gyUrnAxMZGnjfGonMpasDyS5/RgMs
+R3O5GIrAkgZkfYYXrisgnQw+uVmBlCYGoIxCU4qGeENYu2MH7wqUjFRSvWXH8zyk
+JEH7BcrUrUCjbh5Eu9W7bKdk1A2wx0So1rY0ixilifqkExdvltryPMlLXbgwKZRU
+Qy7e8Vm6acLBHkbHkBIL9y0MVepzPrIwO59gvzbJldoc70jtp1RZIJe1k+HvLyTW
+OKmbkc1jxjpfjQ4fqIbmco767LtTWLiFnbBAEZh2MXp595vWiGweQ4HFw8iMq+yb
+1bZVp5fMknBJHFjRkwkDZHu9lgJwMoE0kvDj69iDL4MUg+P7X5uQdKTS46woQUcA
+BCCfGB+H1J6i5l3/CGw7L87Evc8D5XIsmp61s4ReFpw3Eq9CcYwkxV7Qb+fibMXF
+wqQDdMCRZ695UmqiVAisOa0todaMv18isZlAdxGFunKjUGWZYsFQNtpXTeTCUjdc
+D3L/zxVHTAFZIY0ZT7vzmO6jBdMiZezQw6lxFy0REo1IxmrU8Z4O/dy2k5Tsai7/
+36MrCCFG7rk6MrFYrcaX0w4ZXvt3MZgY97O24uhzYM5jQrbb/5Za/pa7E3JyKF/B
+CnN5Wk6xsBU/k2Bg7X813UTDuq90VL9Pa+ihZWNRxnzV6ZDKh5pRvHQBTWJl12No
+yJg8w1VcVCYF+TpjuygWtFZYRR9vEwvXKUG3PAXGqfppv5HwOqM8KVc8qyOnrh64
+L5zNtdv5QJEBfK+UDbtYmeQN9/vCmsq3kGTzx1DaWnU1tbpnwD3AsUIH2U7UWi/J
+tVXWo+aN6tVozTb9jxljbcp0V67HdScjGqlEVor4WMEhQzk32qgivvQ=
+";
+
+/// The 97-byte uncompressed public point of LEAF, in hexadecimal.
+pub const LEAF_PUBLIC_POINT_HEX: &str = "040ec9725c0b50cdd912e3bf256c225b0b361ee90d33d3561f2519aa82d6ecbcd8d94b7d9b02e76c53040c06e182aac766e87817866ea065c660f1dc58d1034a789bcccf489721b3633a827f28b470083b3f737738c1e6c9fc04c647897c06fe1e";
+/// The PKCS#8 DER (80 bytes, no public point) inside `key_good()` and `key_sha512()`, in hexadecimal.
+pub const KEY_GOOD_DER_HEX: &str = "304e020100301006072a8648ce3d020106052b8104002204373035020101043023ff006ff7cfe58862393412f8e00c8b1c4d08b003f6e8fed0429519ea5b7fc0f3ddf7d59dd9f78f67ee26386c770332";
+/// The PKCS#8 DER inside `key_with_public()`, in hexadecimal.
+pub const KEY_WITH_PUBLIC_DER_HEX: &str = "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b020101043023ff006ff7cfe58862393412f8e00c8b1c4d08b003f6e8fed0429519ea5b7fc0f3ddf7d59dd9f78f67ee26386c770332a164036200040ec9725c0b50cdd912e3bf256c225b0b361ee90d33d3561f2519aa82d6ecbcd8d94b7d9b02e76c53040c06e182aac766e87817866ea065c660f1dc58d1034a789bcccf489721b3633a827f28b470083b3f737738c1e6c9fc04c647897c06fe1e";
+
+pub fn key_p256() -> String {
+    encrypted_key(KEY_P256_BODY)
+}
+
+pub fn key_other() -> String {
+    encrypted_key(KEY_OTHER_BODY)
+}
+
+pub fn key_hostile_iterations() -> String {
+    encrypted_key(KEY_HOSTILE_ITER_BODY)
+}
+
+pub fn key_max_iterations() -> String {
+    encrypted_key(KEY_MAX_ITER_BODY)
+}
+
+pub fn key_with_public() -> String {
+    encrypted_key(KEY_WITH_PUBLIC_BODY)
+}
+
+pub fn key_wrong_public() -> String {
+    encrypted_key(KEY_WRONG_PUBLIC_BODY)
+}
+
+pub fn key_rsa() -> String {
+    encrypted_key(KEY_RSA_BODY)
+}

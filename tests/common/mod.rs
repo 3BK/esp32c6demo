@@ -4,10 +4,26 @@
 //! RFC 2606 `.test` hosts and RFC 5737 documentation addresses only.
 #![allow(dead_code)]
 
-use esp32c6_freertos_demo::config::{ConfigField, Provisioning};
-use esp32c6_freertos_demo::gatt::LinkSecurity;
+use esp32c6_embassy_demo::config::{CommitError, ConfigField, Provisioning};
+use esp32c6_embassy_demo::gatt::LinkSecurity;
+use esp32c6_embassy_demo::keystore::required_key_protection;
 
+pub mod flash;
 pub mod pki;
+pub mod vault;
+
+use vault::FakeVault;
+
+/// Hexadecimal text to bytes (the fixtures keep DER and points as hex).
+pub fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let digits = core::str::from_utf8(pair).unwrap_or("00");
+            u8::from_str_radix(digits, 16).unwrap_or(0)
+        })
+        .collect()
+}
 
 /// An encrypted, authenticated link with a 128-bit key (LE Secure Connections).
 pub const SECURE: LinkSecurity = LinkSecurity {
@@ -83,10 +99,69 @@ pub fn stage_enterprise(provisioning: &mut Provisioning, mode: &str) {
     stage_text(provisioning, ConfigField::TelemetryUrl, HTTPS_URL);
 }
 
-/// A committed (locked) enterprise configuration.
-pub fn locked_enterprise(mode: &str) -> Provisioning {
-    let mut provisioning = Provisioning::new();
+/// A first-use state on a device whose key store meets what this build requires, so enterprise
+/// credentials are accepted whatever Cargo feature the tests run under (REQ-KEY-001). No KEK yet:
+/// call [`with_kek`] (the `kek-init` of a real client).
+pub fn enterprise_ready() -> Provisioning {
+    Provisioning::with_key_protection(required_key_protection())
+}
+
+/// `kek-init`: the vault draws a KEK and the state notes it.
+pub fn with_kek(provisioning: &mut Provisioning, vault: &mut FakeVault) {
+    assert!(
+        provisioning.init_kek(vault).is_ok(),
+        "kek-init was refused"
+    );
+}
+
+/// An enterprise state that has its KEK and everything staged, ready to commit.
+pub fn enterprise_staged(mode: &str) -> (Provisioning, FakeVault) {
+    let mut provisioning = enterprise_ready();
+    let mut vault = FakeVault::new();
+    with_kek(&mut provisioning, &mut vault);
     stage_enterprise(&mut provisioning, mode);
-    assert!(provisioning.commit(|_| Ok::<(), ()>(())).is_ok());
+    (provisioning, vault)
+}
+
+/// Commit through the vault with a persist step that always succeeds.
+pub fn commit_enterprise(
+    provisioning: &mut Provisioning,
+    vault: &mut FakeVault,
+) -> Result<(), CommitError<()>> {
+    provisioning.commit_with_vault(vault, |_| Ok::<(), ()>(()))
+}
+
+/// A committed (locked) enterprise configuration, and the vault that holds its KEK.
+pub fn locked_enterprise(mode: &str) -> (Provisioning, FakeVault) {
+    let (mut provisioning, mut vault) = enterprise_staged(mode);
+    assert!(
+        commit_enterprise(&mut provisioning, &mut vault).is_ok(),
+        "the enterprise commit must succeed"
+    );
+    (provisioning, vault)
+}
+
+/// The sealed record of a committed enterprise configuration.
+pub fn sealed_record(provisioning: &Provisioning) -> Vec<u8> {
     provisioning
+        .config()
+        .and_then(|config| config.enterprise.as_ref())
+        .map(|enterprise| enterprise.sealed_key.clone())
+        .unwrap_or_default()
+}
+
+/// Like [`stage_enterprise`], but writes that the device refuses are ignored. Used to show that a
+/// device which cannot protect the key never ends up with a committable enterprise configuration.
+pub fn stage_enterprise_best_effort(provisioning: &mut Provisioning, mode: &str) {
+    let _ = provisioning.stage(ConfigField::Ssid, SSID.as_bytes());
+    let _ = provisioning.stage(ConfigField::Mode, mode.as_bytes());
+    let _ = provisioning.stage(ConfigField::Identity, IDENTITY.as_bytes());
+    for chunk in chunks(&pki::chain_good(), 200) {
+        let _ = provisioning.stage(ConfigField::Chain, chunk.as_bytes());
+    }
+    for chunk in chunks(&pki::key_good(), 200) {
+        let _ = provisioning.stage(ConfigField::Key, chunk.as_bytes());
+    }
+    let _ = provisioning.stage(ConfigField::KeyPassphrase, pki::PASSPHRASE.as_bytes());
+    let _ = provisioning.stage(ConfigField::TelemetryUrl, HTTPS_URL.as_bytes());
 }
