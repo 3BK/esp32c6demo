@@ -110,7 +110,9 @@ fn req_sta_001_an_enterprise_mode_reports_its_own_missing_fields() {
 
 #[test]
 fn req_sta_001_mixed_credentials_are_reported_as_such() {
-    let mut provisioning = Provisioning::new();
+    // A device that meets the required key-store level: on `Provisioning::new()` (level `none`) the default
+    // build refuses the Identity write itself (REQ-KEY-001), before any mix can be detected.
+    let mut provisioning = common::enterprise_ready();
     stage_all(&mut provisioning);
     stage_text(
         &mut provisioning,
