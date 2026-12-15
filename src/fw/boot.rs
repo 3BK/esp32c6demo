@@ -123,7 +123,7 @@ pub async fn run(spawner: Spawner) -> ! {
             .await
         }
     };
-    let mut rng = Rng::new();
+    let rng = Rng::new();
     let seed = u64::from(rng.random()) | (u64::from(rng.random()) << 32);
     // esp-hal 1.3: the HMAC driver needs the SHA peripheral too (the compiler's report). The TLS context
     // no longer needs SHA (mbedtls-rs 0.4 takes a random source instead), so the HMAC driver owns it.
