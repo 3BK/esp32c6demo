@@ -1,197 +1,160 @@
 # Architecture
 
-Practice: ISO/IEC/IEEE 42010 style architecture description (stakeholders, views, decisions). The hazard-oriented
-control structure of the same system is in [STPA-ANALYSIS.md](STPA-ANALYSIS.md#3-step-2---control-structure).
+Practice: ISO/IEC/IEEE 42010 (views and viewpoints), STAMP/STPA for the control structure
+([STPA-ANALYSIS.md](STPA-ANALYSIS.md)). Version 0.9.0 replaces the ESP-IDF / FreeRTOS runtime of 0.8.0 with
+**`esp-hal`, `esp-rtos` and the Embassy executor**. Nothing of the firmware layer described here has been
+compiled or run; see [BUILD-AND-TEST.md](BUILD-AND-TEST.md#what-was-and-was-not-verified).
 
 ## Context
 
 ```mermaid
 flowchart LR
-    Client["BLE provisioning client<br/>(phone / laptop)"] -- "BLE, LE Secure Connections<br/>encrypted + authenticated, not bonded<br/>first use only" --> Dev
-    subgraph Dev["ESP32-C6 firmware"]
-        BLE["BLE adapter<br/>(esp32-nimble or raw NimBLE)"]
-        PROF["GATT profile<br/>(rules, ATT errors)"]
-        PROV["Provisioning<br/>(stage, commit, lock)"]
-        GRD["Pairing guard"]
-        NVS[("NVS<br/>app_cfg")]
-        WIFI["Wi-Fi station<br/>WPA3 / WPA2 personal<br/>or enterprise (EAP-TLS)"]
-        SNTP["SNTP"]
-        HTTP["HTTPS client"]
-        WRK["Worker task<br/>(tick every 2 s)"]
-        HMI["HMI task<br/>(BOOT button, indicator)"]
-        BLE --> PROF
-        PROF --> PROV
-        BLE --> GRD
-        PROV --> NVS
-        PROV --> WIFI
-        WRK --> HTTP
-        SNTP --> HTTP
-        HMI -- "factory reset" --> NVS
+    Client["BLE client<br/>(phone or laptop, first use only)"] -- "LE Secure Connections,<br/>passkey on the serial console" --> BLE
+    subgraph Device["ESP32-C6 firmware (esp-hal + esp-rtos + Embassy executor)"]
+        BLE["ble task<br/>trouble-host GATT server"]
+        CTRL["control task<br/>advertising decision, status,<br/>clean-up after a connection"]
+        PROV["Provisioning<br/>(library: validation, write-once lifecycle,<br/>staged commit)"]
+        VAULT["HmacVault (library) over<br/>HMAC peripheral + eFuse key + RNG"]
+        STORE["ConfigStore (library)<br/>two flash slots + KEK handle sector"]
+        WIFI["wifi task + net task<br/>esp-radio, embassy-net"]
+        TEL["telemetry task<br/>SNTP, HTTPS (mbedtls-rs)"]
+        HMI["hmi task<br/>BOOT button, indicator,<br/>personality reset"]
+        SUP["supervisor task<br/>feeds the hardware watchdog<br/>only while all tasks report"]
     end
-    WIFI -- "committed mode" --> AP["Access point"]
-    AP -. "EAP-TLS (enterprise modes)" .-> RADIUS["RADIUS server"]
-    HTTP -- "HTTPS, TLS 1.2/1.3<br/>cert validation" --> Collector["Telemetry collector<br/>(CNSA TLS policy)"]
-    SNTP -- "NTP" --> NTP["Time source"]
-    Dev -. "UART console<br/>(passkey, logs)" .-> Operator["Operator"]
+    BLE --> PROV
+    CTRL --> PROV
+    PROV --> VAULT
+    PROV --> STORE
+    WIFI --> AP["Wi-Fi access point /<br/>RADIUS (EAP-TLS)"]
+    TEL --> Collector["Telemetry collector<br/>(HTTPS)"]
+    HMI -- "hold 10 s" --> STORE
+    HMI --> VAULT
+    SUP -. "liveness of every task" .-> CTRL
 ```
 
-## Provisioning lifecycle
+## Design decisions (what 0.9.0 changed, and why)
 
-```mermaid
-stateDiagram-v2
-    [*] --> Unprovisioned: boot, no commit marker
-    [*] --> Locked: boot, marker and valid values
-    [*] --> Faulted: boot, marker but invalid values
-    Unprovisioned --> Unprovisioned: stage SSID / mode / credentials / URL (RAM only; chain and key in chunks)
-    Unprovisioned --> Unprovisioned: connection starts or ends (staged values discarded)
-    Unprovisioned --> Locked: commit (validate all, persist, read back, marker last)
-    Unprovisioned --> Unprovisioned: commit fails (incomplete, invalid, flash error)
-    Locked --> Locked: any write or commit is rejected
-    Faulted --> Faulted: any write or commit is rejected
-    Locked --> Unprovisioned: factory reset (BOOT held 10 s) + restart
-    Faulted --> Unprovisioned: factory reset (BOOT held 10 s) + restart
-```
+| Decision | Reason |
+|----------|--------|
+| Bare metal on `esp-hal`; Embassy executor on `esp-rtos`; **no FreeRTOS and no ESP-IDF** | The requirement of this release. FreeRTOS belongs to ESP-IDF; the Rust bare-metal stack has its own scheduler (`esp-rtos`) and Embassy executors. |
+| One thread-mode executor; tasks are `async` | One cooperative scheduler is simpler to reason about than preemptive threads with shared state. Its hazard is **starvation**: a task that never awaits stops all others (UCA-3.24). Hence the stepped commit, the liveness supervisor and the watchdog. |
+| The key decryption is a resumable state machine | 10 000 PBKDF2-HMAC-SHA-512 iterations are seconds of work on this core; the 0.8.0 design ran them inside the BLE callback. REQ-EMB-001/002/003. |
+| ESP-TEE replaced by an **eFuse-rooted vault** (`hmac_vault.rs`) | ESP-TEE is an ESP-IDF component that runs next to a FreeRTOS application; `esp-hal` has no counterpart. The HMAC peripheral with an eFuse key is what the chip offers without ESP-IDF. See [KEY-PROTECTION.md](KEY-PROTECTION.md). |
+| NVS replaced by a **two-slot flash store** (`kvstore.rs`) | NVS is an ESP-IDF C library. The new store is 400 lines of `no_std` Rust over the `embedded-storage` traits and is tested on the host with power-loss injection. |
+| `esp32-nimble` and the raw NimBLE adapter replaced by **`trouble-host`** | NimBLE is bundled with ESP-IDF; `trouble-host` is the Embassy BLE host that runs on `esp-radio`'s controller. One adapter file, [`src/fw/ble.rs`](../src/fw/ble.rs). |
+| The library is `no_std` + `alloc` | It runs unchanged on the chip and on the host test machine. |
+| `riscv32imac-unknown-none-elf` (Tier 2) | No `build-std`, no `RUSTC_BOOTSTRAP`, no nightly, no C toolchain download. |
 
-Rules enforced by `Provisioning` (library crate, unit tested):
-- Values are **staged in RAM** and are discarded whenever a BLE connection starts or ends; nothing is stored and
-  nothing reaches Wi-Fi before the commit.
-- `commit` validates the whole set, calls the persist function, and only then locks. The persist function writes the
-  NVS keys with the marker `prov_done` last, **reads them back and compares**, and removes the marker on a mismatch.
-- A reboot reads the marker back: provisioned devices stay locked. Reboot alone never unlocks.
-- Only a physical factory reset erases the NVS partition and wipes the in-memory state.
+## Views
 
-## Code structure
+### Components
 
-| Layer | Files | Rule |
-|-------|-------|------|
-| Pure logic (library) | `src/lib.rs`, `config.rs`, `contract.rs`, `enterprise.rs`, `pem.rs`, `der.rs`, `gatt.rs`, `guard.rs`, `status.rs`, `telemetry.rs`, `reset.rs` | No ESP-IDF types, `#![forbid(unsafe_code)]`, no logging, fully unit tested on the host. |
-| BLE adapters (binary) | `src/ble_common.rs`, `ble_wrapper.rs`, `ble_idf.rs` | Register `Characteristic::ALL`, forward every event to `BleContext`; no rules of their own. Exactly one adapter is compiled in. |
-| Firmware wiring (binary) | `src/main.rs`, `firmware.rs`, `storage.rs`, `platform.rs` | Only compiled for `target_os = "espidf"`; call the library for every decision. `unsafe` only in `platform.rs` and `ble_idf.rs`, each block with a `SAFETY:` comment (CI checks). |
-| Verification | `tests/` | Integration-style unit tests against the library's public API. |
+| Component | Where | Tested on the host |
+|-----------|-------|--------------------|
+| Validation, write-once lifecycle, staged commit | `config.rs`, `enterprise.rs`, `pem.rs`, `der.rs` | yes |
+| GATT profile: access rules, ATT errors, write plan | `gatt.rs` | yes |
+| Vault trait, record format, stepped key decryption | `vault.rs`, `pbes2.rs` | yes (known answers from OpenSSL and `hashlib`) |
+| Vault backend: KEK from eFuse HMAC key and handle, AES-256-GCM | `hmac_vault.rs` | yes (test doubles for the hardware; known answer from `cryptography`) |
+| Configuration store: two slots, CRC, marker last | `kvstore.rs`, `txn.rs` | yes (RAM NOR flash with power loss at every operation) |
+| Pairing guard, reconnect back-off, reset hold timer | `guard.rs`, `reset.rs` | yes |
+| Status strings, indicator, security selection | `status.rs` | yes |
+| Telemetry payload, URL split, posting policy; SNTP codec and clock | `telemetry.rs`, `clock.rs` | yes |
+| Task liveness for the watchdog | `watchdog.rs` | yes |
+| Secrets: scrub-on-drop owners | `secret.rs` | yes |
+| Firmware wiring | `src/main.rs`, `src/fw/*.rs` | **no** (hardware) |
 
-### Enterprise credentials
+### Tasks (firmware)
 
-`enterprise.rs` validates the identity, the certificate chain and the encrypted key; `pem.rs` and `der.rs` are the strict
-PEM / base64 reader and a minimal DER reader it uses (no crypto or X.509 crate, so the lock file is unchanged). `config.rs` holds
-`EnterpriseCredentials` inside `DeviceConfig` and the staging rules: the chain and key are uploaded as appended chunks, an
-empty write clears, nothing is judged until the commit, and a Wi-Fi passphrase and enterprise material may not be staged
-together. `platform.rs` hands the credentials to the supplicant (`esp_eap_client_*`, unsafe, with `SAFETY:` comments) and
-`firmware::start_wifi` chooses the authentication method. Details, limits and the unverified parts:
-[ENTERPRISE-WIFI.md](ENTERPRISE-WIFI.md).
+| Task | File | Loop | Blocks the executor? |
+|------|------|------|----------------------|
+| control | `fw/control.rs` | every 500 ms | never (short locks) |
+| ble | `fw/ble.rs` | advertise, accept, serve | the commit's flash write (R42), otherwise yields at least every `PBKDF2_SLICE_ITERATIONS` iterations |
+| net, wifi | `fw/wifi.rs` | connect with back-off; reports every second | no (async radio calls) |
+| telemetry | `fw/telemetry.rs`, `fw/https.rs` | every 2 s | no (async sockets, 30 s overall timeout) |
+| hmi | `fw/hmi.rs` | every 100 ms | the reset's flash erase (R42) |
+| supervisor | `fw/supervisor.rs` | every 1 s | no |
 
-### The BLE layer
+Every task calls `Shared::beat(task)` on each pass, including while it waits for a slow operation (they
+wake at least once a second). The supervisor feeds the hardware watchdog (8 s) only while every task has
+reported within 5 s ([`watchdog.rs`](../src/watchdog.rs)). A stuck task therefore ends in a chip reset,
+which is the safe state: the configuration is in flash, secrets are in RAM only while in use.
 
-`gatt.rs` holds the characteristic list, the access rules (only `status` is readable; everything else is write-only),
-the link-security check and the mapping from every rejection to an ATT error code. `ble_common.rs` turns radio events
-into calls on it (`BleContext::write`, `connected`, `disconnected`). The adapters are thin, so replacing the BLE
-library means replacing one file. Details, evidence and the cut-over procedure: [BLE-LAYER.md](BLE-LAYER.md).
+### Locking and ordering
 
-## Platform
+Shared state is in one `Shared` value (`fw/shared.rs`): `Provisioning`, the vault, the pairing guard and
+the store behind Embassy async mutexes; flags and the status string behind short blocking sections. **The
+lock order is provisioning, then vault, then store, everywhere**; no lock is held across a network await.
+A commit in progress holds **no lock** while it decrypts the key (REQ-EMB-002) so the personality reset can
+take the locks and the commit then abandons itself at its next slice.
 
-| Layer | Component |
-|-------|-----------|
-| Hardware | ESP32-C6-DevKitC-1-N8 (RISC-V `riscv32imac`, 8 MB flash, Wi-Fi 6, BLE 5) |
-| RTOS and SDK | ESP-IDF v6.0.3: FreeRTOS, lwIP, Mbed TLS 4, NimBLE and the Wi-Fi stack as bundled in that release |
-| Rust bindings | `esp-idf-sys` 0.38.1, `esp-idf-hal` 0.47.0, `esp-idf-svc` 0.53.0, `embedded-svc` 0.29.0, `esp32-nimble` 0.13.0 |
-| Language | Rust 1.100.1 (stable), edition 2024; `std` built from source for the target |
+### Resource ownership (RAII)
 
-Rust `std::thread` threads are FreeRTOS tasks, and the NimBLE host runs in its own FreeRTOS task. Versions and the
-reasons behind them: [BUILD-AND-TEST.md](BUILD-AND-TEST.md#version-baseline-checked-2026-12-11).
+Rust has no async `Drop`, and with `panic = "abort"` no `Drop` runs on a panic. The ownership rules are
+therefore stated precisely:
 
-## Runtime behaviour
+| Resource | Owner | Released by | Where |
+|----------|-------|-------------|-------|
+| A secret (passphrase, key text, opened DER) | `SecretString`, `SecretBytes` | zeroed on drop, never reallocated | `secret.rs` |
+| A read or encode buffer that held a secret | `SecretBuf`, `SecretBytes` | zeroed on drop | `secret.rs`, `kvstore.rs` |
+| The decrypted key while it is computed | `Pbkdf2Block` (pads and state) | zeroed on drop, also when abandoned | `pbes2.rs` |
+| A KEK in RAM | `Kek` | zeroed on every path out of `seal` / `open` | `hmac_vault.rs` |
+| A commit in progress | `PreparedCommit` | dropping abandons the work and scrubs; nothing was changed | `config.rs` |
+| An uncommitted write | `Transaction` over `ImageStage` | rolled back on drop; a failed commit costs no flash write | `txn.rs`, `kvstore.rs` |
+| A BLE connection | `ConnectionScope` | `Drop` raises a flag (also when the task is cancelled); the control task and the next connection clean up | `fw/shared.rs` |
+| A GPIO pin | `esp-hal` `Output` / `Input` driver | owning the driver is owning the pin | `fw/hmi.rs` |
+| The flash driver | `FlashHandle` over one locked driver | one driver call at a time | `fw/storage.rs` |
+| The Wi-Fi station | the wifi task | an explicit protocol (`radio_stop`, `radio_stopped`), then the chip restarts | `fw/wifi.rs` |
+| Enterprise key in the radio driver | the driver | **not scrubbable** (R33); the chip restarts at every personality reset | `fw/wifi.rs` |
+
+### Provisioning and commit (sequence)
 
 ```mermaid
 sequenceDiagram
     participant C as BLE client
-    participant D as Device
-    participant N as NVS
-    participant S as Collector
-    D->>D: boot, load NVS (marker decides the state)
-    D->>D: passkey -> UART console
-    C->>D: connect, pair (passkey)
-    C->>D: write SSID / passphrase / mode / URL (staged, RAM only)
-    D-->>C: status unprovisioned:ready
-    C->>D: write "commit"
-    D->>D: validate all fields together
-    D->>N: persist (marker last), read back, compare
-    D->>D: lock, stop advertising, end the connection
-    loop every 500 ms
-        D->>D: advertising decision, status, Wi-Fi stop if wiped
+    participant B as ble task
+    participant P as Provisioning
+    participant V as HmacVault
+    participant S as ConfigStore
+    participant X as control task
+    C->>B: pair (passkey), write fields in chunks
+    B->>P: plan_write, then stage (RAM only)
+    C->>B: write kek-init
+    B->>V: generate_kek (handle drawn into RAM, nothing in flash)
+    C->>B: write commit
+    B->>P: begin_commit (validate, start decryption, no lock held after)
+    loop slices of PBKDF2_SLICE_ITERATIONS
+        B->>B: step, beat, yield to the executor
     end
-    loop every 5 s
-        D->>D: start Wi-Fi once, reconnect with back-off
-        alt connected, time synced
-            D->>S: POST {"device","tick"} over HTTPS
-            S-->>D: 2xx
-        end
-    end
-    Note over D: HMI task, every 100 ms: BOOT held 10 s -> erase NVS, wipe RAM, wait for release, restart
+    B->>P: commit_prepared (generation unchanged?)
+    P->>V: seal (derive KEK, AES-256-GCM once, handle to its flash sector)
+    P->>S: persist_config (inactive slot, read back, marker last)
+    P-->>B: locked
+    Note over B,X: connection ends: ConnectionScope drop raises a flag,<br/>the control task discards staged values and an unused KEK
 ```
 
-### Concurrency
+## Boundaries and trust
 
-- **Main task** (stack 8 KiB via `CONFIG_ESP_MAIN_TASK_STACK_SIZE`): advertising decision, status publication and
-  wipe handling every 500 ms; Wi-Fi supervision and telemetry every 5 s.
-- **HMI task** (`hmi`, 4 KiB stack): every 100 ms reads the BOOT button, runs the hold timer, drives the indicator
-  and executes the factory reset. It does not wait for the main loop, which can be blocked by a Wi-Fi connect or a
-  10 s POST timeout.
-- **Worker thread** (`freertos_worker`, 8 KiB stack): increments a tick every 2 s and sends it over a bounded queue
-  (depth 8, drops when full).
-- **NimBLE host task**: runs the radio callbacks, which take the shared `Mutex<Provisioning>`, stage or commit, and
-  return. The commit callback performs the NVS write before it answers the client. The factory reset takes the same
-  lock. A poisoned mutex is recovered rather than panicking.
+BLE radio range (first use only), Wi-Fi/LAN, collector network, USB/UART, JTAG and the BOOT button
+(physical access), the CI/CD pipeline. See [SECURITY-AND-COMPLIANCE.md](SECURITY-AND-COMPLIANCE.md).
 
-### Failure handling
+## Platform and versions
 
-| Condition | Behaviour |
-|-----------|-----------|
-| Invalid, oversized or late BLE write | ATT write rejected with a code that says why, state unchanged, one warning logged (no value). |
-| Write on a weak link | Rejected with ATT 5 or 15 before anything else is looked at. |
-| Repeated failed pairing | Advertising stops for a doubling lock-out; the passkey is rotated. |
-| Commit with a missing or inconsistent field | Rejected; staged values kept; client corrects and commits again. |
-| NVS write fails or the read-back differs | Commit rejected (ATT 142), marker removed, device stays unprovisioned, client may retry. |
-| Marker present but stored values invalid | Status `fault`; no writes; factory reset required. |
-| Wi-Fi start failure | Logged once; retried each service cycle. |
-| Wi-Fi connection failure | Exponential back-off 5 s to 5 min; status stays `connecting:<ssid>`. |
-| Telemetry failure or non-2xx | Warning logged; next tick is tried on the next cycle. |
-| Factory reset: erase fails | Logged; nothing is changed; the button must be held again. |
-| Panic or watchdog | Print and reboot (`CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT`). |
+| Item | Choice | Evidence |
+|------|--------|----------|
+| Rust | stable 1.100.1, edition 2024 | `esp-radio` 1.0.0-rc.0 asks for 1.100.0 or newer (esp-hal release notes) |
+| Target | `riscv32imac-unknown-none-elf` | Tier 2; used by the esp-hal examples |
+| HAL, RTOS, radio | `esp-hal` 1.3, `esp-rtos` (Embassy feature), `esp-radio` 1.0.0-rc.0 | esp-hal repository and release notes, read 2026-12-14 |
+| Executor, network, time | `embassy-executor` 0.9.0, `embassy-net` 0.8.0, `embassy-time` 0.5.0 | the versions in the esp-hal examples |
+| BLE host | `trouble-host` | the esp-hal `bas_peripheral` example |
+| TLS | `mbedtls-rs` (Mbed TLS 3.x, `no_std` + `alloc`) | its README; C code underneath (R46) |
+| Bootloader | the ESP-IDF second-stage bootloader that `espflash` writes | `esp-bootloader-esp-idf` and `esp_app_desc!` in the examples |
 
-## Design decisions
+**RTOS note.** `esp-rtos` is not FreeRTOS: it is the scheduler of the Rust stack. If a requirement asks for
+"no RTOS at all" that would be a different design (a single bare-metal executor without `esp-rtos`), which
+`esp-radio` does not support (it needs the scheduler).
 
-| Decision | Reason |
-|----------|--------|
-| Stage in RAM, then one atomic commit that locks | The values arrive in separate BLE writes; a lock-on-first-write would make a typo permanent, and persisting each write would allow a half-configured device. |
-| Staged values die with the connection | A commit must act only on what the committing client wrote (STPA UCA-2.7). |
-| Lock is a persisted marker, not a RAM flag | A reboot must not reopen provisioning. |
-| Read back before locking | A flash write that reports success is not proof (STPA LS-5). |
-| Physical factory reset (10 s BOOT hold while running), sampled by its own task | "Changes require a reset" needs an action only someone at the device can take, and it must work when the main loop is busy (STPA LS-3). |
-| Reset takes the commit lock and wipes RAM | No race between the two, and no old credentials in use after a reset (STPA LS-4). |
-| No bonding, no persisted BLE keys | Nothing may outlive the passkey. |
-| Pairing lock-out in the application | Bounds passkey guessing without relying on stack behaviour that was not verified (STPA LS-1). |
-| One BLE connection at a time | Staging and commit cannot interleave between two clients. |
-| BLE rules in a tested profile, adapters thin | The BLE library can be replaced without re-deriving the rules (STPA UCA-5.5). |
-| WPA3 by default, WPA2 only by explicit choice, threshold = the chosen mode | Prevents silent downgrade; keeps compatibility possible. Neither is CNSA; see CNSA-ALIGNMENT. |
-| Enterprise credentials follow the same stage, commit, lock lifecycle | No new way to change a deployed device; one set of rules to review (STPA UCA-2.1). |
-| `wpa3-enterprise` is the 192-bit mode | P-384 credentials and the CNSA direction; the one CNSA-aligned Wi-Fi mode (gap G1). |
-| Chain and key uploaded as appended chunks, validated as a whole at the commit | An attribute holds at most 512 bytes; a partial upload cannot be judged. |
-| Own minimal DER reader, no X.509 crate | No new dependency; bounded, panic-free parsing of untrusted input; tested with real OpenSSL output. |
-| Blobs read into heap buffers | The commit runs on the 6 KiB NimBLE host stack. |
-| The key's passphrase and its match to the certificate are checked off-device | The device never decrypts the key; `scripts/check_enterprise_credentials.py` does (R27). |
-| BLE advertising only while unprovisioned and not locked out; configuration characteristics write-only | Smallest possible exposure window and no read-back of the target or credentials. |
-| Wi-Fi driver not given the NVS partition | Avoids a second plaintext copy of the passphrase written by the driver (the effect on RF calibration storage was not verified). |
-| GPIO through the ESP-IDF C API, indicator on GPIO10 | `PinDriver::input` differs between `esp-idf-hal` releases; GPIO4 is listed as a strapping pin. |
-| No build-time Wi-Fi credentials | Credentials in a firmware image end up in CI artifacts and release downloads. |
-| HTTPS-only by default, `insecure-lab` feature for the lab | Makes the safe path the default and the unsafe path an explicit, visible build choice. |
-| SNTP before TLS | Certificate validity cannot be enforced without a clock. |
-| `ldproxy` linker, firmware-only `build-std` aliases (`cargo fw`) | Standard esp-rs linker setup; keeps the unstable Cargo feature out of host tests, clippy and rustfmt. |
-| Stable Rust with `RUSTC_BOOTSTRAP=1` for the firmware build step | The target is Tier 3, so `std` is built from source. The exception is scoped to one step and recorded in `BUILD-INFO.txt`; a pinned nightly is the documented fallback. |
-| ESP-IDF v6.0.3 with newlib, not 6.1.1 or picolibc | The locked `esp-idf-sys` 0.38 documents compatibility with ESP-IDF 6.0; 6.1 support arrives with the 0.39 line, which `esp32-nimble` 0.13 cannot use yet. |
+## Memory
 
-## Interfaces
-
-BLE: [`contracts/ble-provisioning-contract.json`](../contracts/ble-provisioning-contract.json).
-Telemetry and collector TLS policy: [`contracts/http-telemetry-contract.json`](../contracts/http-telemetry-contract.json).
-NVS namespace `app_cfg`, keys `wifi_ssid`, `wifi_pass`, `wifi_mode`, `telem_url`, `prov_done`, and for the enterprise modes
-`wifi_ident`, `ent_chain`, `ent_key`, `ent_kpass` (plaintext unless flash/NVS encryption is enabled; a personal
-configuration has no enterprise keys and the reverse).
+The heap is two `esp_alloc` regions (64 KiB reclaimed RAM and 96 KiB) set in `fw/boot.rs`. The radio, TLS
+buffers, the 16 KiB-store image and the commit all draw on it. The sizes are **not measured** (HAT-35); an
+allocation failure panics and the chip resets.

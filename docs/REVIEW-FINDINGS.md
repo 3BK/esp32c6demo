@@ -61,7 +61,7 @@ Items marked **self-found** are errors or unverified choices in an earlier revis
 ## Review of 0.2.0 against current stable releases (resulting in 0.3.0)
 
 Versions were checked against the registries and release notes on 2026-12-11 (sources in
-[BUILD-AND-TEST.md](BUILD-AND-TEST.md#sources-read-11-dec-2026)).
+[BUILD-AND-TEST.md](BUILD-AND-TEST.md#sources-read-14-dec-2026)).
 
 | ID | Sev | File | Finding | Resolution |
 |----|-----|------|---------|------------|
@@ -151,21 +151,118 @@ PEM chain, a P-384 PKCS#8 PEM key and its passphrase once, with any change needi
 | F-87 | Info | docs | `esp-rs/esp-idf-svc` was archived on 19 Sep 2026 and moved into the `esp-rs/esp-idf` monorepo. | Noted in BUILD-AND-TEST; releases still come from crates.io. |
 | F-88 | Info | docs | Not verified: the supplicant call sequence and its length conventions, the Kconfig symbol names, `PmfConfiguration` in the wrapper, `EspNvs::set_raw`, device mbedTLS support for PBES2/SHA-384/AES-256 keys, the WPA3-Enterprise behaviour of the `WPA2Enterprise` threshold. | Listed in ENTERPRISE-WIFI.md section 8 and R31; HAT-20 to HAT-24. |
 
+## Review of 0.6.0: RAII and the hardware key store (resulting in 0.7.0)
+
+Requests: use RAII where required; if the enterprise P-384 private key is collected, store it in the device's
+hardware-protected key store, make sure it never leaves it, make enterprise Wi-Fi rely on and use it, and make changing
+the key a personality reset in which everything is entered again over Bluetooth.
+
+| ID | Sev | File | Finding | Resolution (0.7.0) |
+|----|-----|------|---------|--------------------|
+| F-89 | High | whole design | **The requested key store does not exist for this key on this chip.** The ESP32-C6 has no ECDSA peripheral, its ECC accelerator and the TEE secure storage handle P-256 at most, the digital-signature peripheral is RSA only, and the Wi-Fi supplicant takes the key as a buffer, so even a hardware-resident key could not be used by EAP-TLS. 0.6.0 stored the key and its passphrase in plaintext NVS without saying so (UCA-1.11, LS-16). | The requirement is **not** claimed. A key-store policy gate measures the device's protection (`none`, `encrypted-at-rest`, `hardware-resident`), compares it with what the build requires, and refuses enterprise material below it at the first write (ATT 156). The default build requires `hardware-resident`, so **enterprise modes are refused on the ESP32-C6 by default**; `allow-software-key` and `insecure-lab` are explicit, weaker choices. Evidence and options: [KEY-PROTECTION.md](KEY-PROTECTION.md). REQ-KEY-001 to -003, R32. |
+| F-90 | High | `storage.rs` | **self-found:** a failed or aborted commit left the key blob, the passphrase and other values in NVS (the marker was removed, the rest stayed as "stray values, ignored") (UCA-2.16, LS-17). | `Transaction` with RAII rollback in the library, driven by a store trait and tested with failure injection at every write, an early return and a panic (REQ-RAII-003). |
+| F-91 | Medium | `config.rs`, `pem.rs` | **self-found:** secrets were plain `String`s: chunked appends could reallocate and leave stale partial copies of the key in the heap; `normalize_pem` made an unscrubbed copy; scrubbing was a hand-written function called from three `Drop` impls (UCA-2.17, LS-18). | `SecretString` (scrubbed whole buffer, no reallocation, redacted `Debug`, constant-time equality), `normalize_pem_secret` (no intermediate copy), `ScrubOnDrop` and `SecretBuf` for buffers (REQ-RAII-001, -002). The hand-written `scrub` is gone and the validator forbids it. |
+| F-92 | Medium | `storage.rs`, `ble_idf.rs` | **self-found:** NVS read buffers and the BLE write payload buffer were dropped without scrubbing. | `SecretBuf` and `ScrubOnDrop` (REQ-RAII-002). |
+| F-93 | Medium | `firmware.rs` | **self-found:** the main loop cloned the whole configuration, key and passphrase included, **every 500 ms**, and the shared state kept a copy for the life of the device. | One copy at session start, scrubbed when the closure returns; the shared copy is released once the Wi-Fi session owns its own (REQ-RAII-006). |
+| F-94 | Medium | `platform.rs` | **self-found:** the supplicant credentials were copied into memory leaked on purpose and two global once-flags recorded "already set up", so they outlived a reset and leaked on a retried start (UCA-3.19). | `SupplicantCredentials` (clear from the supplicant, then scrub and release), owned by `WifiSession`, which stops the station first (REQ-RAII-004). No leak, no global flag; the validator forbids both. |
+| F-95 | Medium | `ble_common.rs`, adapters | **self-found:** `connected()` / `disconnected()` were paired calls from two callbacks; a host reset (which sends no disconnect event) left staged secrets in RAM (UCA-2.18). | `ConnectionScope` in a slot: the clean-up runs when the scope is dropped, including on a host reset or a replaced connection (REQ-RAII-005). |
+| F-96 | Low | `platform.rs` | GPIO helpers were free functions, so a pin was never given back. | `OutputPin` and `InputPin` reset the pin on drop; the radio adapters stop advertising on drop. |
+| F-97 | Info | docs, R28 | **self-found:** 0.6.0 said the RADIUS server certificate's validity was "probably not enforced". The supplicant has a time-check switch (`esp_eap_client_set_disable_time_check`) whose default is not stated; if it is on, the association may fail for lack of a trusted time. | Corrected in R28 and ENTERPRISE-WIFI.md; HAT-24 decides it; the firmware does not touch the switch. |
+| F-98 | Low | `der.rs` | A type named `KeyProtection` (the PKCS#8 envelope) collided in meaning with the new key-store `KeyProtection`. | Renamed `der::Pkcs8Protection`; the three uses of "key protection" are listed in KEY-PROTECTION.md section 10. |
+| F-99 | Info | `sdkconfig.defaults.secure` | The only way to make `encrypted-at-rest` true burns eFuses; ESP-IDF's HMAC-NVS example generates and burns a key on first boot if the block is empty. | Opt-in overlay with **no** default eFuse block, so the build fails until a block is chosen; the validator keeps the default `sdkconfig.defaults` free of anything that burns (R35). |
+
+## Review of 0.7.0: the TEE vault and the errors found (resulting in 0.8.0)
+
+Requests: remove the RSA logic; on Bluetooth let the user have the TEE draw an AES-256 KEK from its TRNG; decrypt the uploaded
+P-384 PEM key with its passphrase, convert it to DER, encrypt it with AES-256-GCM under the KEK and a fresh IV, store it, and
+decrypt it at boot so the unit can join Wi-Fi; update the whole package and check it for errors. The uploaded archive was
+reviewed from the file itself (a text rendering of it had lost some characters, but the archive was intact).
+
+| ID | Sev | File | Finding | Resolution (0.8.0) |
+|----|-----|------|---------|--------------------|
+| F-100 | High | tests/provisioning_lifecycle.rs | A `match field` over the eight `ConfigField` variants has four arms and no catch-all: compile error E0004, **present since 0.6.0**, so the test file (and with it `cargo test`) could not build. Found by the new exhaustiveness check, which flags exactly this line in the 0.7.0 archive and nothing else | explicit (field, value) pairs instead of a `match`; `check_exhaustive_matches` in the validator |
+| F-101 | High | whole design | 0.7.0 stored the enterprise key and its passphrase together in NVS and the commit never decrypted the key, so a wrong passphrase was committed and could not be detected | the key is decrypted at the commit and stored only as an AES-256-GCM ciphertext; the passphrase is never stored; a wrong passphrase is refused (REQ-VAULT-003, REQ-VAULT-004) |
+| F-102 | Medium | README.md, docs/OPERATIONS.md | Both stated "BLE contract 4.0.0" (the contract was 4.1.0 since 0.7.0) | corrected (now 5.0.0); `check_stale_documentation` compares every stated contract version with the contract |
+| F-103 | Low | docs | ARCHITECTURE named `BleContext::connected` / `disconnected` and `firmware::start_wifi` (replaced in 0.7.0); SECURITY-AND-COMPLIANCE said GPIO4 drives the indicator (GPIO10 since 0.5.0); the traceability matrix named the removed callbacks | corrected; the same check lists the phrases that must not come back |
+| F-104 | Medium | design (**self-found**) | The first reference model for this design refused a key without an embedded public point. OpenSSL 3 writes PKCS#8 EC keys **without** it (the 80-byte DER), so every OpenSSL key would have been rejected. Found when real OpenSSL fixtures were generated | the embedded point is compared with the leaf certificate **when present** (ATT 159); otherwise the key is accepted and the limit is stated (R27, `check_enterprise_credentials.py`) |
+| F-105 | Medium | design (**self-found**) | A KEK that had encrypted once and whose commit then failed would encrypt a possibly different key on the retry: AES-GCM breaks if an IV repeats. Separately, the TEE storage API itself reused one stored IV per key before ESP-IDF 5.5.4 (CVE-2026-144469 as reported) | one encryption per KEK, enforced by the vault and by the commit (a used KEK whose commit does not complete is destroyed); a KEK lives for one connection (REQ-VAULT-002, T25) |
+| F-106 | Medium | src/enterprise.rs | The PBKDF2 iteration count had a lower bound but no upper one; the key is now decrypted in software inside the BLE commit, where a hostile count would stall the BLE host task | 1000 to 20000, checked when the key is uploaded (ATT 153) (R38, HAT-33) |
+| F-107 | Low | scripts/validate_contracts.py | The validator did not check that matches on the project's enums are exhaustive or that imports resolve, so F-100 shipped | two static checks added, tested against the 0.7.0 archive and against deliberate breaks |
+| F-108 | Info | docs | The master-branch `esp_tee_sec_stg_keygen` tool lists `ecdsa_p384` as a key type, while the ESP32-C6 TEE documentation names only secp256r1 | recorded as an open question for Espressif (KEY-PROTECTION.md section 2); it would not change the supplicant limit |
+| F-109 | Info | components/kek_vault | A TEE key created with the write-once flag cannot be deleted (the keygen tool documents it), but the personality reset must delete the KEK | the shim's note: the KEK must not be created write-once; HAT-30 checks deletion |
+
+## Review of 0.8.0 and the in-progress 0.9.0: standards and STPA loss review of the Embassy rewrite (resulting in 0.9.0)
+
+Scope: the 0.8.0 package as uploaded, the 0.9.0 working tree built on it (the Embassy rewrite: library and firmware
+code), and the documents, which had been updated for the code in only four of eleven files. Method: the validator
+script (it listed the drift below at the start of this review), a re-read of the firmware headers, the standards
+mapping of [SECURITY-AND-COMPLIANCE.md](SECURITY-AND-COMPLIANCE.md) and the CNSA gap register re-run against the new
+runtime, and a re-run of the STPA losses, hazards, control structure and unsafe control actions
+([STPA-ANALYSIS.md](STPA-ANALYSIS.md)). All findings are **self-found** (the reviewer wrote the package). Nothing was
+compiled or run.
+
+### Documentation that did not match the code
+
+| ID | Sev | File | Finding | Resolution |
+|----|-----|------|---------|------------|
+| F-110 | High | `.github/workflows/build.yml`, docs | The 0.8.0 workflow had only `workflow_dispatch`, although README, OPERATIONS and BUILD-AND-TEST said that every push and pull request is built and that only artifacts of a push to `main` may be flashed. F-02 had fixed this in 0.2.0; it **regressed** and no check noticed. | 0.9.0 triggers on push to `main`, pull requests and manual dispatch; the validator checks the triggers (REQ-BLD-007). |
+| F-111 | High | REQUIREMENTS-TRACEABILITY.md | The matrix listed three tests that no longer exist, lacked 77 tests that do, and did not define ten requirement IDs that the source uses (REQ-EMB-001 to -006, REQ-STORE-001 and -004, REQ-TEL-003, REQ-VAULT-007). | the unit-test lists are regenerated from the test names; new requirements and sections added; the validator fails on any difference (342 tests, 83 requirements). |
+| F-112 | Medium | SECURITY-AND-COMPLIANCE.md, ENTERPRISE-WIFI.md, CNSA-ALIGNMENT.md, OPERATIONS.md | The risks R41 to R47 and gap G12 that the code and four finished documents cite were not defined anywhere; HAT-35 onwards did not exist; the threat model, control mapping, hardening list and HAT-25 to HAT-34 still described ESP-IDF, NVS, NimBLE, `sdkconfig` and ESP-TEE. | all rewritten for 0.9.0; R41 to R47, G12 and HAT-35 to HAT-39 defined; the stale-documentation check now covers the whole set. |
+| F-113 | Medium | README.md, OPERATIONS.md | Both described the FreeRTOS / ESP-IDF build, `RUSTC_BOOTSTRAP`, the `tee` and `ble-idf` features, BLE contract 5.0.0 (it is 5.1.0), and 0.8.0 factory-reset commands (`erase-parts ... nvs`). | rewritten; an upgrade note says that a 0.8.x device must be provisioned again and flash erased. |
+| F-114 | Low | BUILD-AND-TEST.md | "25 test files" counted helper files as tests (21 test files, 4 helpers, 342 tests). | corrected. |
+| F-115 | Low | CNSA-ALIGNMENT.md | The 0.8.0 text said the C TLS library had already removed DHE and static ECDH. That was a statement about the ESP-IDF library and does not carry over to `mbedtls-rs` (Mbed TLS 3.x), whose compiled-in suites were not inspected. | removed; the collector's refusal of DHE and CBC is the control, and G3 says so. |
+| F-116 | Low | scripts/validate_contracts.py | The stale-documentation check flagged `src/fw/storage.rs`, a legitimate 0.9.0 file, because 0.8.0 had `src/storage.rs`. | the pattern excludes `fw/storage.rs`. |
+
+### Design and risk findings (new in 0.9.0; recorded, not all closed)
+
+| ID | Sev | Where | Finding | Resolution |
+|----|-----|-------|---------|------------|
+| F-117 | High | `src/fw/https.rs` | `mbedtls-rs` checks certificate validity dates only if a wall clock is installed; the hook is **not installed** (its API was not read), so an expired server certificate would be accepted. | **Open** (R44). The firmware gates the session on a set clock; HAT-5 case (b) and HAT-38 show the effect; closing it needs the hook and the `Clock`. |
+| F-118 | High | whole firmware | No `Cargo.lock`; seven crates are `*` placeholders; `esp-radio` is a release candidate; nothing in `src/fw/` has been type-checked; `mbedtls-rs` is C underneath. | **Open** (R46). CI refuses to build without the lock file; a lock-file job and a forbidden-dependency check exist; the first build is expected to need fixes. |
+| F-119 | High | design | ESP-TEE, which held the KEK in 0.8.0, needs ESP-IDF and does not exist under `esp-hal`. The replacement derives the KEK in the HMAC peripheral from an eFuse key: weaker (any code on the device can ask for it, SHA-256 only, read protection not checkable by the firmware). | Recorded with the owner decision (KEY-PROTECTION.md section 8; R32, R35, R40, R47, G12); HAT-30, HAT-34. |
+| F-120 | Medium | design | 0.8.0 ran the PBKDF2 inside the BLE callback (seconds of work). On one cooperative executor that starves the BLE host, the reset button and the watchdog supervisor. | The commit is a resumable state machine with a yield between slices and a generation counter (REQ-EMB-001..003); the slice time is unmeasured (R38, HAT-33). |
+| F-121 | Medium | design | A cooperative executor fails silently: a task that never awaits stops all the others without a crash. | A liveness supervisor feeds the hardware watchdog only while every task reports (REQ-EMB-004, UCA-6.1 to -6.3, LS-23); HAT-36. |
+| F-122 | Medium | `src/kvstore.rs` | NVS is gone; the replacement is new, hand-written code whose crash safety rests on tests against a RAM model of flash. | Marker written last, CRC-32, read-back, two slots, power loss injected at every operation (REQ-STORE-001..004); **the hardware proof is HAT-37**. |
+| F-123 | Medium | `src/fw/telemetry.rs` | SNTP is unauthenticated, and the device's clock decides certificate lifetimes. | Answer checks and a plausibility floor (REQ-EMB-005); **Open** (R41, G8): use an internal time source. |
+| F-124 | Medium | `src/fw/storage.rs` | A flash erase or write stops instruction fetch, so nothing runs during a commit's slot write, the handle write or a reset's erases; the duration is unmeasured. | **Open** (R42); HAT-39. |
+| F-125 | Low | `src/fw/boot.rs` | With `panic = "abort"` no `Drop` runs on a panic, and a reset does not clear RAM; no boot-time scrub exists. | **Open** (R43); accepted for a demo. |
+| F-126 | Medium | `src/fw/wifi.rs` | The `esp-radio` enterprise configuration type and field names are guesses (the 0.17 type was `EapClientConfig`). | **Open** (R45); HAT-20, HAT-21, HAT-24, HAT-32. |
+| F-127 | Info | `partitions.csv` | The partition table adds `app_cfg` and `kek_slot`; the firmware refuses to run when either is missing or the wrong size; the validator checks alignment, overlap and size against the code. | no change needed; HAT-29 case (iv). |
+
+### The standards review in one paragraph
+
+Against ISO/IEC 27001:2022 Annex A, NIST SP 800-53 Rev. 5, PCI DSS 4.0.1 (by analogy), CIS Controls v8, GO-ITS, CCCS
+guidance and IEEE software practice, the host-side controls (validation, write-once lifecycle, secrets handling,
+transactional storage, traceability, static checks) are **implemented and tested on the host**; the controls that
+depend on the firmware wiring are **unverified**; and four are **gaps or partial** for stated reasons: the TLS date
+check (R44), the unresolved dependency set and missing component inventory (R46), time synchronisation (R41), and
+logging and update (R6, R7). CNSA 1.0: the enterprise key is sealed with AES-256-GCM, artifact hashes are SHA-384, and
+the new gap is G12 (the HMAC peripheral is SHA-256 only). TSSA and CSA Group: no safety function is claimed, and a
+watchdog reset is not a safety architecture. None of this is an attestation; confirm the clause-level mapping with your
+standards owner.
+
 ## Not changed, owner decision needed
 
-- **WPA3-Enterprise 192-bit** (the CNSA-aligned Wi-Fi mode): built in 0.6.0 (`wpa3-enterprise`) but never run; it needs an
-  enterprise access point and a RADIUS server (G1, HAT-20, HAT-21). Open questions in ENTERPRISE-WIFI.md section 9: 192-bit
-  versus 128-bit WPA3-Enterprise, the origin of the RADIUS trust anchor (R30), the extra identity field, the PBKDF2
-  iteration floor.
-- **Custom CA bundle** with a P-384 CA, **mutual TLS**, **pinned suites** on the device (G3, G4, R5).
-- **Secure Boot v2 (RSA-3072), flash and NVS encryption, debug lock-down**: irreversible eFuse decisions.
+- **Resolve the dependency set once** (R46): run the `generate_lock` workflow or `cargo update`, review `cargo tree -d`,
+  replace the `*` requirements, commit `Cargo.lock`, fix the compile errors of `src/fw/*.rs` (each file's header says
+  where to look first).
+- **Install the TLS wall-clock hook** (R44) and replace the placeholder `certs/collector-ca.pem` with your P-384 CA (R4, G4).
+- **The key store** ([KEY-PROTECTION.md](KEY-PROTECTION.md#8-options-and-the-decisions-that-are-yours)): the 0.7.0 requirement
+  (hardware-resident) is not met on the ESP32-C6 (R32). Decide: accept `hw-sealed` with its weaker vault (R40, R47, G12),
+  use a chip or module with a real TEE or secure element, or keep enterprise Wi-Fi unavailable. If accepted, decide who burns the eFuse
+  key, per board or per batch (R35).
+- **WPA3-Enterprise 192-bit** (the CNSA-aligned Wi-Fi mode): built but never run; it needs an enterprise access point and a
+  RADIUS server (G1, HAT-20, HAT-21). Open questions in ENTERPRISE-WIFI.md section 9: 192-bit versus 128-bit
+  WPA3-Enterprise, the origin of the RADIUS trust anchor (R30), the extra identity field, the PBKDF2 iteration floor.
+- **Mutual TLS** and **pinned suites** on the device (G3, R5).
+- **Secure Boot v2 (RSA-3072), flash encryption, debug lock-down**: irreversible eFuse decisions (R2, R14, R36).
+- **An internal time source** (R41, G8).
 - **Application-layer protection of the passphrase over BLE** (G2) or a wired provisioning bench.
 - **LICENSE**, **CODEOWNERS** and branch protection (require `contracts`, `host-tests` and `firmware` on `main`),
   and the security contact in `SECURITY.md`.
-- **BLE layer cut-over** ([BLE-LAYER.md](BLE-LAYER.md)): compile the raw adapter, review its `unsafe`, run HAT-19,
-  then switch the default; bump `esp-idf-svc` as a separate change afterwards.
+- **Run the hardware acceptance tests**, first HAT-30 (the eFuse key and the HMAC peripheral), then HAT-35 to HAT-39
+  (heap, watchdog, power loss, clock, flash stalls), before any field use.
 - **STPA review:** a workshop with security, operations and the device owner (R18).
 - **Typos at commit** (R25), **artifact signing** (R26) and **redirect behaviour** (R20) need decisions or tests.
-- **Enterprise credentials at rest** (R29): enable flash and NVS encryption before any field use; **server certificate validity** (R28) needs a trusted time source.
-- **Dependency review:** `Cargo.lock` is unchanged apart from the package version; `cargo-audit` runs in CI but was
-  not run during this review.
+- **Server certificate validity** (R28) needs HAT-24 and then a trusted time source or an explicit decision about the
+  radio driver's time check.
