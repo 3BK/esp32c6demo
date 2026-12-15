@@ -1,4 +1,6 @@
 //! Telemetry payload, URL redaction for logs, and posting policy.
+use alloc::format;
+use alloc::string::{String, ToString};
 
 /// REQ-TEL-001: JSON body of the telemetry POST (see the HTTP contract).
 ///
@@ -61,4 +63,49 @@ pub fn should_post_telemetry(wifi_connected: bool, time_synced: bool, url: &str)
 #[must_use]
 pub fn is_success_status(status: u16) -> bool {
     (200..300).contains(&status)
+}
+
+/// The parts of a telemetry URL the HTTPS client needs (REQ-TEL-003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UrlParts<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    /// Path and query, starting with `/` (`/` when the URL has none).
+    pub path: &'a str,
+}
+
+/// Split a **validated** `https://` URL (see `config::validate_telemetry_url`) into host, port and
+/// path. The port is 443 when none is given. IPv6 literals in brackets are returned without the
+/// brackets. Returns `None` for anything that is not `https://host[:port][/path]`.
+#[must_use]
+pub fn split_https_url(url: &str) -> Option<UrlParts<'_>> {
+    let scheme_end = url.find("://")?;
+    if !url.get(..scheme_end)?.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let rest = url.get(scheme_end + 3..)?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..authority_end)?;
+    let tail = rest.get(authority_end..)?;
+    let path = if tail.is_empty() || !tail.starts_with('/') {
+        "/"
+    } else {
+        tail
+    };
+    let (host, port_text) = if let Some(inner) = authority.strip_prefix('[') {
+        let (host, after) = inner.split_once(']')?;
+        (host, after.strip_prefix(':'))
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port_text {
+        Some(text) => text.parse::<u16>().ok().filter(|port| *port != 0)?,
+        None => 443,
+    };
+    Some(UrlParts { host, port, path })
 }

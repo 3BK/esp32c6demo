@@ -4,9 +4,13 @@
 //! canonical standard-alphabet base64 is rejected, including legacy `Proc-Type` / `DEK-Info`
 //! encrypted PEM headers. There is no need to be lenient: the credentials are produced by a tool
 //! once and uploaded once.
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 /// Longest accepted base64 line (RFC 7468 recommends 64, many tools use 76).
 const MAX_LINE_BYTES: usize = 128;
+use crate::secret::SecretString;
+
 const BEGIN: &str = "-----BEGIN ";
 const END: &str = "-----END ";
 const TAIL: &str = "-----";
@@ -34,6 +38,26 @@ pub struct PemBlock {
 #[allow(clippy::manual_range_contains)]
 pub const fn is_pem_text_byte(byte: u8) -> bool {
     matches!(byte, b'\n' | b'\r' | b'\t' | b' ') || (byte >= 0x21 && byte <= 0x7e)
+}
+
+/// [`normalize_pem`] for a text that contains a private key. It splits on CR and LF directly, so no
+/// unscrubbed intermediate copy of the key is made, and the result is a [`SecretString`] sized in
+/// advance (the canonical form is never longer than the input plus one newline), so it is built
+/// without a reallocation and scrubbed when dropped. The result equals `normalize_pem(raw)`.
+#[must_use]
+pub fn normalize_pem_secret(raw: &str) -> SecretString {
+    let mut out = SecretString::with_capacity(raw.len() + 1);
+    for line in raw.split(['\r', '\n']) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if out.push_within_capacity(line).is_err() || out.push_within_capacity("\n").is_err() {
+            // Cannot happen (see above); an empty result is rejected by every validator.
+            return SecretString::new();
+        }
+    }
+    out
 }
 
 /// Canonical form of an uploaded PEM text: LF line ends, every line trimmed, blank lines removed,

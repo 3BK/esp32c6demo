@@ -1,6 +1,6 @@
 //! Factory-reset gesture: a long, physical button hold (REQ-SEC-008).
 //!
-//! Pure timing logic; reading the button and erasing flash live in `firmware.rs`.
+//! Pure timing logic; reading the button and erasing flash live in `src/fw/hmi.rs`.
 
 use crate::contract::RESET_HOLD_STEP_MAX_MS;
 

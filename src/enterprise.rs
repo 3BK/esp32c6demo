@@ -11,14 +11,15 @@
 //! What is **not** checked, because it needs the passphrase and a crypto library: that the
 //! passphrase is right and that the key belongs to the leaf certificate (see `docs/ENTERPRISE-WIFI.md`
 //! and `scripts/check_enterprise_credentials.py`, which does that check off-device before upload).
+use alloc::vec::Vec;
 
 use crate::config::ConfigError;
 use crate::contract::{
-    MAX_ENT_CERTIFICATES, MAX_IDENTITY_BYTES, MAX_KEY_PASSPHRASE_BYTES, MIN_ENT_CERTIFICATES,
-    MIN_KEY_PASSPHRASE_BYTES, MIN_PBKDF2_ITERATIONS,
+    MAX_ENT_CERTIFICATES, MAX_IDENTITY_BYTES, MAX_KEY_PASSPHRASE_BYTES, MAX_PBKDF2_ITERATIONS,
+    MIN_ENT_CERTIFICATES, MIN_KEY_PASSPHRASE_BYTES, MIN_PBKDF2_ITERATIONS,
 };
 use crate::der::{
-    KeyProtection as Pkcs8Protection, Prf, PublicKeyKind, SignatureKind, summarize_certificate,
+    Pkcs8Protection, Prf, PublicKeyKind, SignatureKind, summarize_certificate,
     summarize_encrypted_pkcs8,
 };
 use crate::pem::{PemError, parse_blocks};
@@ -101,8 +102,8 @@ pub fn validate_chain(pem: &str) -> Result<usize, ConfigError> {
 }
 
 /// REQ-ENT-002: validate a normalised PEM private key: exactly one `ENCRYPTED PRIVATE KEY` block
-/// protected with PBES2 / PBKDF2 (HMAC-SHA-384 or HMAC-SHA-512, at least 1000 iterations) /
-/// AES-256-CBC.
+/// protected with PBES2 / PBKDF2 (HMAC-SHA-384 or HMAC-SHA-512, 1000 to 20000 iterations, because the
+/// device decrypts the key in software at the commit) / AES-256-CBC.
 ///
 /// # Errors
 /// [`ConfigError::KeyInvalid`] when it is not an encrypted PKCS#8 key at all,
@@ -126,7 +127,8 @@ pub fn validate_key(pem: &str) -> Result<(), ConfigError> {
             aes256_cbc,
         }) => {
             let strong_prf = matches!(prf, Prf::Sha384 | Prf::Sha512);
-            if aes256_cbc && strong_prf && iterations >= MIN_PBKDF2_ITERATIONS {
+            let in_range = (MIN_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&iterations);
+            if aes256_cbc && strong_prf && in_range {
                 Ok(())
             } else {
                 Err(ConfigError::KeyProtection)

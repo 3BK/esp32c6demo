@@ -1,5 +1,8 @@
 //! Status strings (BLE status characteristic), local indicator pattern and Wi-Fi security
 //! selection.
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::config::{CommitReadiness, ConfigField, Provisioning, ProvisioningState, WifiMode};
 use crate::contract::{INDICATOR_FAULT_MS, INDICATOR_LOCKED_MS, INDICATOR_UNPROVISIONED_MS};

@@ -23,8 +23,13 @@ const TAG_BIT_STRING: u8 = 0x03;
 const TAG_OCTET_STRING: u8 = 0x04;
 const TAG_OID: u8 = 0x06;
 const TAG_SEQUENCE: u8 = 0x30;
-/// `[0] EXPLICIT`: the certificate version.
+/// `[0] EXPLICIT`: the certificate version (also the optional `[0]` elements of a PKCS#8 key).
 const TAG_VERSION: u8 = 0xa0;
+/// `[1] EXPLICIT`: the public key inside an `ECPrivateKey`.
+const TAG_PUBLIC_KEY: u8 = 0xa1;
+/// A P-384 scalar and an uncompressed P-384 point.
+const P384_SCALAR_BYTES: usize = 48;
+const P384_POINT_BYTES: usize = 97;
 
 struct Tlv<'a> {
     tag: u8,
@@ -113,13 +118,16 @@ pub enum SignatureKind {
 }
 
 /// What [`summarize_certificate`] learned. `issuer` and `subject` are the DER contents of the
-/// two Name fields, for comparing neighbouring certificates of a chain.
+/// two Name fields, for comparing neighbouring certificates of a chain. `public_point` is the
+/// SubjectPublicKey bits without the unused-bits byte (for an EC key the 97-byte uncompressed point
+/// `04 || X || Y`), empty when the BIT STRING is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CertSummary<'a> {
     pub key: PublicKeyKind,
     pub signature: SignatureKind,
     pub issuer: &'a [u8],
     pub subject: &'a [u8],
+    pub public_point: &'a [u8],
 }
 
 /// Summarise a DER X.509 certificate. `None` when it is not a well-formed certificate (including
@@ -164,7 +172,7 @@ pub fn summarize_certificate(der: &[u8]) -> Option<CertSummary<'_>> {
 
     let mut key_info = Reader::new(spki.value);
     let key_algorithm = key_info.expect(TAG_SEQUENCE)?;
-    let _key_bits = key_info.expect(TAG_BIT_STRING)?;
+    let key_bits = key_info.expect(TAG_BIT_STRING)?;
     if !key_info.is_empty() {
         return None;
     }
@@ -181,11 +189,16 @@ pub fn summarize_certificate(der: &[u8]) -> Option<CertSummary<'_>> {
         PublicKeyKind::Other
     };
 
+    let public_point = match key_bits.value.split_first() {
+        Some((&0, rest)) => rest,
+        _ => &[],
+    };
     Some(CertSummary {
         key,
         signature,
         issuer: issuer.value,
         subject: subject.value,
+        public_point,
     })
 }
 
@@ -202,7 +215,7 @@ pub enum Prf {
 
 /// How an encrypted PKCS#8 key is protected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyProtection {
+pub enum Pkcs8Protection {
     /// Not PBES2 (for example the legacy PKCS#12 schemes).
     NotPbes2,
     /// PBES2 with a key derivation function other than PBKDF2.
@@ -245,9 +258,31 @@ fn prf_from_oid(oid: &[u8]) -> Prf {
     }
 }
 
-/// Summarise a DER `EncryptedPrivateKeyInfo` (PKCS#8). `None` when it is not one.
+/// The parts of a PBES2 `EncryptedPrivateKeyInfo` needed to decrypt it (see [`crate::pbes2`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncryptedPkcs8<'a> {
+    pub prf: Prf,
+    pub iterations: u32,
+    pub aes256_cbc: bool,
+    pub salt: &'a [u8],
+    pub iv: &'a [u8],
+    pub ciphertext: &'a [u8],
+}
+
+/// What [`parse_encrypted_pkcs8`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParsedPkcs8<'a> {
+    /// Not PBES2 (for example the legacy PKCS#12 schemes).
+    NotPbes2,
+    /// PBES2 with a key derivation function other than PBKDF2.
+    NotPbkdf2,
+    Pbes2(EncryptedPkcs8<'a>),
+}
+
+/// Parse a DER `EncryptedPrivateKeyInfo` (PKCS#8). `None` when it is not a well-formed one. An
+/// optional PBKDF2 `keyLength` other than 32 is refused (the cipher is AES-256).
 #[must_use]
-pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<KeyProtection> {
+pub fn parse_encrypted_pkcs8(der: &[u8]) -> Option<ParsedPkcs8<'_>> {
     let (info, trailing) = read_tlv(der)?;
     if !trailing.is_empty() || info.tag != TAG_SEQUENCE {
         return None;
@@ -258,11 +293,10 @@ pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<KeyProtection> {
     if !fields.is_empty() || data.value.is_empty() {
         return None;
     }
-
     let mut scheme = Reader::new(algorithm.value);
     let scheme_oid = scheme.expect(TAG_OID)?;
     if scheme_oid.value != OID_PBES2 {
-        return Some(KeyProtection::NotPbes2);
+        return Some(ParsedPkcs8::NotPbes2);
     }
     let parameters = scheme.expect(TAG_SEQUENCE)?;
     if !scheme.is_empty() {
@@ -274,11 +308,10 @@ pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<KeyProtection> {
     if !pbes2.is_empty() {
         return None;
     }
-
     let mut kdf_fields = Reader::new(kdf.value);
     let kdf_oid = kdf_fields.expect(TAG_OID)?;
     if kdf_oid.value != OID_PBKDF2 {
-        return Some(KeyProtection::NotPbkdf2);
+        return Some(ParsedPkcs8::NotPbkdf2);
     }
     let kdf_parameters = kdf_fields.expect(TAG_SEQUENCE)?;
     let mut pbkdf2 = Reader::new(kdf_parameters.value);
@@ -290,6 +323,10 @@ pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<KeyProtection> {
     let mut prf = Prf::Sha1;
     let mut item = pbkdf2.next();
     if item.as_ref().is_some_and(|tlv| tlv.tag == TAG_INTEGER) {
+        let key_length = item.as_ref().and_then(|tlv| small_unsigned(tlv.value));
+        if key_length != Some(32) {
+            return None;
+        }
         item = pbkdf2.next();
     }
     if let Some(prf_info) = item {
@@ -302,12 +339,122 @@ pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<KeyProtection> {
     if !pbkdf2.is_empty() {
         return None;
     }
-
     let mut cipher_fields = Reader::new(cipher.value);
     let cipher_oid = cipher_fields.expect(TAG_OID)?;
-    Some(KeyProtection::Pbes2 {
+    let iv = cipher_fields.expect(TAG_OCTET_STRING)?;
+    if !cipher_fields.is_empty() {
+        return None;
+    }
+    Some(ParsedPkcs8::Pbes2(EncryptedPkcs8 {
         prf,
         iterations,
         aes256_cbc: cipher_oid.value == OID_AES256_CBC,
+        salt: salt.value,
+        iv: iv.value,
+        ciphertext: data.value,
+    }))
+}
+
+/// Summarise a DER `EncryptedPrivateKeyInfo` (PKCS#8). `None` when it is not one.
+#[must_use]
+pub fn summarize_encrypted_pkcs8(der: &[u8]) -> Option<Pkcs8Protection> {
+    Some(match parse_encrypted_pkcs8(der)? {
+        ParsedPkcs8::NotPbes2 => Pkcs8Protection::NotPbes2,
+        ParsedPkcs8::NotPbkdf2 => Pkcs8Protection::NotPbkdf2,
+        ParsedPkcs8::Pbes2(parameters) => Pkcs8Protection::Pbes2 {
+            prf: parameters.prf,
+            iterations: parameters.iterations,
+            aes256_cbc: parameters.aes256_cbc,
+        },
     })
+}
+
+/// What [`parse_pkcs8_ec_key`] learned about a decrypted PKCS#8 `PrivateKeyInfo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EcPrivateKey<'a> {
+    /// The embedded public point (`04 || X || Y`, 97 bytes), when the key carries one. OpenSSL 3
+    /// writes PKCS#8 EC keys without it, so `None` is common and means "cannot be checked".
+    pub public_point: Option<&'a [u8]>,
+}
+
+/// Why a decrypted PKCS#8 structure was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EcKeyError {
+    /// Not a well-formed `PrivateKeyInfo` holding an `ECPrivateKey`: what a wrong passphrase gives.
+    Structure,
+    /// Well-formed, but not an EC key on secp384r1 (P-256, RSA, ...).
+    Curve,
+}
+
+/// Parse a decrypted PKCS#8 `PrivateKeyInfo` for an EC P-384 key (REQ-VAULT-004).
+///
+/// # Errors
+/// [`EcKeyError::Structure`] when the bytes are not that structure, [`EcKeyError::Curve`] when they
+/// are but the key is not on secp384r1.
+pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
+    let (info, trailing) = read_tlv(der).ok_or(EcKeyError::Structure)?;
+    if !trailing.is_empty() || info.tag != TAG_SEQUENCE {
+        return Err(EcKeyError::Structure);
+    }
+    let mut fields = Reader::new(info.value);
+    let version = fields.expect(TAG_INTEGER).ok_or(EcKeyError::Structure)?;
+    let algorithm = fields.expect(TAG_SEQUENCE).ok_or(EcKeyError::Structure)?;
+    let private = fields.expect(TAG_OCTET_STRING).ok_or(EcKeyError::Structure)?;
+    if version.value != [0u8] {
+        return Err(EcKeyError::Structure);
+    }
+    // An optional [0] attributes element may follow; nothing else is accepted.
+    match fields.next() {
+        Some(extra) if extra.tag == TAG_VERSION && fields.is_empty() => {}
+        None if fields.is_empty() => {}
+        _ => return Err(EcKeyError::Structure),
+    }
+    let mut algorithm_fields = Reader::new(algorithm.value);
+    let algorithm_oid = algorithm_fields.expect(TAG_OID).ok_or(EcKeyError::Structure)?;
+    if algorithm_oid.value != OID_EC_PUBLIC_KEY {
+        return Err(EcKeyError::Curve);
+    }
+    let curve = algorithm_fields.expect(TAG_OID).ok_or(EcKeyError::Curve)?;
+    if curve.value != OID_SECP384R1 {
+        return Err(EcKeyError::Curve);
+    }
+    if !algorithm_fields.is_empty() {
+        return Err(EcKeyError::Structure);
+    }
+    let (ec_key, ec_trailing) = read_tlv(private.value).ok_or(EcKeyError::Structure)?;
+    if !ec_trailing.is_empty() || ec_key.tag != TAG_SEQUENCE {
+        return Err(EcKeyError::Structure);
+    }
+    let mut ec_fields = Reader::new(ec_key.value);
+    let ec_version = ec_fields.expect(TAG_INTEGER).ok_or(EcKeyError::Structure)?;
+    let scalar = ec_fields.expect(TAG_OCTET_STRING).ok_or(EcKeyError::Structure)?;
+    if ec_version.value != [1u8] || scalar.value.len() != P384_SCALAR_BYTES {
+        return Err(EcKeyError::Structure);
+    }
+    let mut public_point = None;
+    while let Some(item) = ec_fields.next() {
+        if item.tag == TAG_VERSION {
+            // [0] parameters: must name secp384r1 again.
+            let named = Reader::new(item.value).expect(TAG_OID).ok_or(EcKeyError::Structure)?;
+            if named.value != OID_SECP384R1 {
+                return Err(EcKeyError::Curve);
+            }
+        } else if item.tag == TAG_PUBLIC_KEY {
+            let bits = Reader::new(item.value)
+                .expect(TAG_BIT_STRING)
+                .ok_or(EcKeyError::Structure)?;
+            match bits.value.split_first() {
+                Some((&0, point)) if point.len() == P384_POINT_BYTES && point.first() == Some(&4) => {
+                    public_point = Some(point);
+                }
+                _ => return Err(EcKeyError::Structure),
+            }
+        } else {
+            return Err(EcKeyError::Structure);
+        }
+    }
+    if !ec_fields.is_empty() {
+        return Err(EcKeyError::Structure);
+    }
+    Ok(EcPrivateKey { public_point })
 }

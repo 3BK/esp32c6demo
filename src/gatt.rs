@@ -2,21 +2,23 @@
 //!
 //! Every decision about a BLE write - is the link secure enough, is this characteristic writable,
 //! is the device still open, is the value valid, which ATT error goes back to the client - is made
-//! here, in plain Rust that is unit tested on the host. A BLE adapter (`ble_wrapper.rs` on top of
-//! `esp32-nimble`, `ble_idf.rs` on top of the raw ESP-IDF NimBLE host) only registers the
+//! here, in plain Rust that is unit tested on the host. A BLE adapter (`src/fw/ble.rs` on top of
+//! the `trouble-host` crate and the `esp-radio` BLE controller) only registers the
 //! characteristics listed in [`Characteristic::ALL`] and forwards each write to [`handle_write`].
 //! Replacing the BLE library therefore changes one adapter file, not the rules.
 
 use crate::config::{
-    CommitError, ConfigError, ConfigField, DeviceConfig, Provisioning, ProvisioningState,
-    UpdateOutcome, is_commit_command,
+    CommitError, ConfigError, ConfigField, DeviceConfig, PreparedCommit, Provisioning,
+    ProvisioningState, UpdateOutcome, is_commit_command,
 };
 use crate::contract::{
     ATT_APP_BAD_COMMAND, ATT_APP_PERSIST_FAILED, ATT_INSUFFICIENT_AUTHENTICATION,
     ATT_INSUFFICIENT_ENCRYPTION, ATT_WRITE_NOT_PERMITTED, CHAIN_CHAR_UUID, COMMIT_CHAR_UUID,
-    IDENTITY_CHAR_UUID, KEY_CHAR_UUID, KEY_PASS_CHAR_UUID, MIN_LINK_KEY_BYTES, MODE_CHAR_UUID,
-    PASS_CHAR_UUID, SSID_CHAR_UUID, STATUS_CHAR_UUID, URL_CHAR_UUID,
+    IDENTITY_CHAR_UUID, KEK_CHAR_UUID, KEK_INIT_COMMAND, KEY_CHAR_UUID, KEY_PASS_CHAR_UUID,
+    MIN_LINK_KEY_BYTES, MODE_CHAR_UUID, PASS_CHAR_UUID, SSID_CHAR_UUID, STATUS_CHAR_UUID,
+    URL_CHAR_UUID,
 };
+use crate::vault::{KeyVault, NullVault};
 
 /// The characteristics of the provisioning service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,11 +37,13 @@ pub enum Characteristic {
     EnterpriseKey,
     /// Passphrase of the private key (enterprise modes).
     EnterpriseKeyPassphrase,
+    /// Command characteristic: `kek-init` makes the vault make the key-encryption key (REQ-VAULT-001).
+    EnterpriseKek,
 }
 
 impl Characteristic {
     /// Registration order. Adapters register exactly these, no more.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Ssid,
         Self::Passphrase,
         Self::Mode,
@@ -50,6 +54,7 @@ impl Characteristic {
         Self::EnterpriseChain,
         Self::EnterpriseKey,
         Self::EnterpriseKeyPassphrase,
+        Self::EnterpriseKek,
     ];
 
     /// 128-bit UUID in canonical text form.
@@ -66,6 +71,7 @@ impl Characteristic {
             Self::EnterpriseChain => CHAIN_CHAR_UUID,
             Self::EnterpriseKey => KEY_CHAR_UUID,
             Self::EnterpriseKeyPassphrase => KEY_PASS_CHAR_UUID,
+            Self::EnterpriseKek => KEK_CHAR_UUID,
         }
     }
 
@@ -83,6 +89,7 @@ impl Characteristic {
             Self::EnterpriseChain => "enterprise_chain",
             Self::EnterpriseKey => "enterprise_key",
             Self::EnterpriseKeyPassphrase => "enterprise_key_passphrase",
+            Self::EnterpriseKek => "enterprise_kek",
         }
     }
 
@@ -98,7 +105,7 @@ impl Characteristic {
             Self::EnterpriseChain => Some(ConfigField::Chain),
             Self::EnterpriseKey => Some(ConfigField::Key),
             Self::EnterpriseKeyPassphrase => Some(ConfigField::KeyPassphrase),
-            Self::Commit | Self::Status => None,
+            Self::Commit | Self::Status | Self::EnterpriseKek => None,
         }
     }
 
@@ -205,6 +212,8 @@ pub enum WriteOutcome {
     },
     /// The configuration was validated, persisted and locked.
     Committed,
+    /// The vault made a fresh key-encryption key (`kek-init`).
+    KekCreated,
     Rejected(Rejection),
 }
 
@@ -212,13 +221,37 @@ const fn reject(att: AttError, reason: RejectReason) -> WriteOutcome {
     WriteOutcome::Rejected(Rejection { att, reason })
 }
 
+/// Apply one write to `provisioning` with no vault: enterprise commits and `kek-init` are
+/// refused with the vault error. See [`handle_write_with_vault`].
+pub fn handle_write<E, F>(
+    provisioning: &mut Provisioning,
+    link: LinkSecurity,
+    characteristic: Characteristic,
+    data: &[u8],
+    persist: F,
+) -> WriteOutcome
+where
+    F: FnOnce(&DeviceConfig) -> Result<(), E>,
+{
+    handle_write_with_vault(
+        provisioning,
+        &mut NullVault,
+        link,
+        characteristic,
+        data,
+        persist,
+    )
+}
+
 /// Apply one write to `provisioning`.
 ///
 /// Checks, in order: link security, writability, device state (a locked or faulted device refuses
-/// everything), then the command or value. `persist` is called only for a valid commit and must
-/// store the configuration durably; if it fails the device stays unprovisioned (REQ-PROV-008).
-pub fn handle_write<E, F>(
+/// everything), then the command or value. `kek-init` asks `vault` for a fresh KEK; a commit seals an
+/// enterprise key through it. `persist` is called only for a valid commit and must store the
+/// configuration durably; if it fails the device stays unprovisioned (REQ-PROV-008).
+pub fn handle_write_with_vault<E, F>(
     provisioning: &mut Provisioning,
+    vault: &mut dyn KeyVault,
     link: LinkSecurity,
     characteristic: Characteristic,
     data: &[u8],
@@ -253,12 +286,20 @@ where
             );
         }
     }
-
+    if characteristic == Characteristic::EnterpriseKek {
+        if data != KEK_INIT_COMMAND.as_bytes() {
+            return reject(AttError::BAD_COMMAND, RejectReason::BadCommand);
+        }
+        return match provisioning.init_kek(vault) {
+            Ok(()) => WriteOutcome::KekCreated,
+            Err(error) => reject(AttError(error.att_code()), RejectReason::Config(error)),
+        };
+    }
     if characteristic == Characteristic::Commit {
         if !is_commit_command(data) {
             return reject(AttError::BAD_COMMAND, RejectReason::BadCommand);
         }
-        return match provisioning.commit(persist) {
+        return match provisioning.commit_with_vault(vault, persist) {
             Ok(()) => WriteOutcome::Committed,
             Err(CommitError::Rejected(error)) => {
                 reject(AttError(error.att_code()), RejectReason::Config(error))
@@ -268,7 +309,6 @@ where
             }
         };
     }
-
     let Some(field) = characteristic.config_field() else {
         return reject(AttError::WRITE_NOT_PERMITTED, RejectReason::NotWritable);
     };
@@ -280,8 +320,87 @@ where
     }
 }
 
+/// What the firmware should do with a write (REQ-EMB-003).
+///
+/// Almost every write is quick and is handed to [`handle_write_with_vault`]. A commit is not: for an
+/// enterprise mode it decrypts the uploaded key, and that must happen in slices with a yield to the
+/// Embassy executor between them, or the BLE host, the reset button and the watchdog supervisor are
+/// starved. So the firmware asks for a plan first, and runs a [`WritePlan::Commit`] itself with
+/// [`Provisioning::begin_commit`], [`PreparedCommit::step`] and [`Provisioning::commit_prepared`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WritePlan {
+    /// Quick: pass the write to [`handle_write_with_vault`] (staging, `kek-init`, a refusal).
+    Immediate,
+    /// A valid commit command on an open device, over a secure link: run the stepped commit.
+    Commit,
+    /// Refused before anything else was looked at; the same answer [`handle_write_with_vault`] gives.
+    Reject(Rejection),
+}
+
+/// Decide how a write is to be handled. The checks and their order are those of
+/// [`handle_write_with_vault`]: link security, writability, device state, then the commit command.
+#[must_use]
+pub fn plan_write(
+    provisioning: &Provisioning,
+    link: LinkSecurity,
+    characteristic: Characteristic,
+    data: &[u8],
+) -> WritePlan {
+    let refuse = |att, reason| WritePlan::Reject(Rejection { att, reason });
+    if !link.is_secure() {
+        let att = if link.encrypted {
+            AttError::INSUFFICIENT_AUTHENTICATION
+        } else {
+            AttError::INSUFFICIENT_ENCRYPTION
+        };
+        return refuse(att, RejectReason::InsecureLink);
+    }
+    if !characteristic.is_writable() {
+        return refuse(AttError::WRITE_NOT_PERMITTED, RejectReason::NotWritable);
+    }
+    match provisioning.state() {
+        ProvisioningState::Unprovisioned => {}
+        ProvisioningState::Locked => {
+            return refuse(
+                AttError(ConfigError::Locked.att_code()),
+                RejectReason::Config(ConfigError::Locked),
+            );
+        }
+        ProvisioningState::Faulted => {
+            return refuse(
+                AttError(ConfigError::Faulted.att_code()),
+                RejectReason::Config(ConfigError::Faulted),
+            );
+        }
+    }
+    if characteristic == Characteristic::Commit {
+        if !is_commit_command(data) {
+            return refuse(AttError::BAD_COMMAND, RejectReason::BadCommand);
+        }
+        return WritePlan::Commit;
+    }
+    WritePlan::Immediate
+}
+
+/// The outcome of a stepped commit, as the profile reports it (the same mapping as a commit made
+/// through [`handle_write_with_vault`]).
+pub fn commit_outcome<E>(result: Result<(), CommitError<E>>) -> WriteOutcome {
+    match result {
+        Ok(()) => WriteOutcome::Committed,
+        Err(CommitError::Rejected(error)) => config_rejection(error),
+        Err(CommitError::Persist(_)) => reject(AttError::PERSIST_FAILED, RejectReason::PersistFailed),
+    }
+}
+
+/// The outcome of a refusal by the configuration rules (for example from
+/// [`Provisioning::begin_commit`]).
+#[must_use]
+pub const fn config_rejection(error: ConfigError) -> WriteOutcome {
+    reject(AttError(error.att_code()), RejectReason::Config(error))
+}
+
 /// Parse a canonical UUID string (`8-4-4-4-12` hexadecimal digits) into the 16 bytes in the
-/// little-endian order the NimBLE host stores 128-bit UUIDs in. Returns `None` for anything else.
+/// little-endian order a BLE host stack stores 128-bit UUIDs in. Returns `None` for anything else.
 #[must_use]
 pub fn parse_uuid128_le(text: &str) -> Option<[u8; 16]> {
     let bytes = text.as_bytes();

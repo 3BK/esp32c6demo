@@ -1,12 +1,16 @@
 //! Provisioning configuration model, validation and the write-once lifecycle.
 //!
-//! All data that arrives over BLE (or is read back from NVS) is untrusted. It is
+//! All data that arrives over BLE (or is read back from the flash store) is untrusted. It is
 //! normalised and validated here, on the host-testable side, before it can reach
 //! the Wi-Fi stack, the HTTP client or flash.
 //!
 //! Wi-Fi security is chosen once, at first use: WPA3 (default) or WPA2 personal with a passphrase,
 //! or WPA2/WPA3 **enterprise** (EAP-TLS) with an identity, a P-384 certificate chain, an encrypted
 //! PKCS#8 private key and its passphrase (REQ-PROV-013, REQ-PROV-014, REQ-ENT-001 to REQ-ENT-004).
+//! For the enterprise modes the vault first makes a key-encryption key (`kek-init`, REQ-VAULT-001);
+//! at the commit the key is decrypted, checked and sealed under it, and only the sealed record is
+//! kept (REQ-VAULT-002 to REQ-VAULT-004): the committed configuration holds neither the key nor its
+//! passphrase.
 //!
 //! Lifecycle (REQ-PROV-008, REQ-PROV-009):
 //!
@@ -20,6 +24,8 @@
 //! Values are only *staged* in RAM until `commit`; nothing is persisted and nothing
 //! reaches the Wi-Fi stack before then. After `commit` (or in `Faulted`) every write
 //! is rejected until a factory reset erases the stored configuration.
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use core::fmt;
 
@@ -27,7 +33,8 @@ use crate::contract::{
     ATT_APP_CERT_NOT_P384, ATT_APP_CERT_SIGNATURE, ATT_APP_CHAIN_INVALID, ATT_APP_CHAIN_ORDER,
     ATT_APP_CHAIN_TOO_LARGE, ATT_APP_CHAIN_TOO_SHORT, ATT_APP_CONTROL_CHARACTER,
     ATT_APP_CREDENTIAL_MIX, ATT_APP_IDENTITY_INVALID, ATT_APP_INCOMPLETE, ATT_APP_KEY_INVALID,
-    ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION, ATT_APP_KEY_TOO_LARGE, ATT_APP_MODE_INVALID,
+    ATT_APP_KEK_EXISTS, ATT_APP_KEY_CERT_MISMATCH, ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION,
+    ATT_APP_KEY_TOO_LARGE, ATT_APP_KEYSTORE_INSUFFICIENT, ATT_APP_MODE_INVALID, ATT_APP_VAULT,
     ATT_APP_NOT_UTF8, ATT_APP_PASSPHRASE_CHARACTERS, ATT_APP_PASSPHRASE_LENGTH,
     ATT_APP_PEM_FORMAT, ATT_APP_SSID_TOO_LONG, ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS,
     ATT_APP_URL_INVALID_CHARACTER, ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG,
@@ -37,8 +44,14 @@ use crate::contract::{
     MODE_WPA3_ENTERPRISE, PSK_HEX_BYTES,
 };
 use crate::enterprise::{validate_chain, validate_identity, validate_key, validate_key_passphrase};
-use crate::pem::{is_pem_text_byte, normalize_pem, split_first_block};
+use crate::keystore::{KeyProtection, key_store_allows};
+use crate::pem::{is_pem_text_byte, normalize_pem, normalize_pem_secret, split_first_block};
+use crate::secret::{SecretBytes, SecretString};
 use crate::telemetry::redact_url;
+use crate::vault::{
+    KeyDecryption, KeyVault, NullVault, VaultError, begin_key_decryption, parse_record,
+    seal_decrypted_key,
+};
 
 /// The provisionable settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +68,9 @@ pub enum ConfigField {
     Key,
     /// Passphrase of the private key (enterprise modes).
     KeyPassphrase,
+    /// The vault-held key-encryption key (enterprise modes). It is created by `kek-init`, never
+    /// staged as text: it only appears in the list of what is still missing.
+    Kek,
 }
 
 impl ConfigField {
@@ -70,6 +86,7 @@ impl ConfigField {
             Self::Chain => "certificate chain",
             Self::Key => "private key",
             Self::KeyPassphrase => "private key passphrase",
+            Self::Kek => "key-encryption key",
         }
     }
 
@@ -85,6 +102,7 @@ impl ConfigField {
             Self::Chain => "chain",
             Self::Key => "key",
             Self::KeyPassphrase => "keypass",
+            Self::Kek => "kek",
         }
     }
 }
@@ -101,7 +119,7 @@ pub enum WifiMode {
 }
 
 impl WifiMode {
-    /// Contract / NVS spelling.
+    /// Contract / storage spelling.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -169,6 +187,14 @@ pub enum ConfigError {
     KeyProtection,
     KeyPassphrase,
     CredentialMix,
+    /// The device cannot protect an enterprise private key at the level this build requires.
+    KeyStoreInsufficient,
+    /// A key-encryption key already exists (`kek-init` was sent twice, or a stale one was found).
+    KekExists,
+    /// The vault is unavailable or failed.
+    Vault,
+    /// The key carries a public point that is not the one in the leaf certificate.
+    KeyCertMismatch,
 }
 
 impl ConfigError {
@@ -205,6 +231,10 @@ impl ConfigError {
             Self::KeyProtection => "key-protection",
             Self::KeyPassphrase => "keypass-invalid",
             Self::CredentialMix => "credential-mix",
+            Self::KeyStoreInsufficient => "keystore",
+            Self::KekExists => "kek-exists",
+            Self::Vault => "vault",
+            Self::KeyCertMismatch => "key-cert-mismatch",
         }
     }
 
@@ -241,6 +271,10 @@ impl ConfigError {
             Self::KeyProtection => ATT_APP_KEY_PROTECTION,
             Self::KeyPassphrase => ATT_APP_KEY_PASSPHRASE,
             Self::CredentialMix => ATT_APP_CREDENTIAL_MIX,
+            Self::KeyStoreInsufficient => ATT_APP_KEYSTORE_INSUFFICIENT,
+            Self::KekExists => ATT_APP_KEK_EXISTS,
+            Self::Vault => ATT_APP_VAULT,
+            Self::KeyCertMismatch => ATT_APP_KEY_CERT_MISMATCH,
         }
     }
 }
@@ -268,11 +302,17 @@ impl fmt::Display for ConfigError {
             Self::Incomplete => "SSID, passphrase and telemetry URL must all be set before commit",
             Self::Locked => "configuration is locked; a factory reset is required to change it",
             Self::Faulted => "stored configuration is invalid; a factory reset is required",
-            Self::IdentityInvalid => "EAP identity must be 1-64 printable ASCII characters, no spaces",
-            Self::PemFormat => "not plain PEM text (printable ASCII, RFC 7468 armour, canonical base64)",
+            Self::IdentityInvalid => {
+                "EAP identity must be 1-64 printable ASCII characters, no spaces"
+            }
+            Self::PemFormat => {
+                "not plain PEM text (printable ASCII, RFC 7468 armour, canonical base64)"
+            }
             Self::ChainTooLarge => "certificate chain too large",
             Self::KeyTooLarge => "private key too large",
-            Self::ChainTooShort => "the chain needs the leaf certificate and at least one issuing CA",
+            Self::ChainTooShort => {
+                "the chain needs the leaf certificate and at least one issuing CA"
+            }
             Self::ChainInvalid => "a certificate in the chain is not well-formed",
             Self::ChainOrder => "the chain must be leaf first, each certificate issued by the next",
             Self::CertNotP384 => "every certificate must carry an EC P-384 public key",
@@ -281,16 +321,26 @@ impl fmt::Display for ConfigError {
             Self::KeyProtection => {
                 "the key must use PBES2 with PBKDF2 (HMAC-SHA-384 or -512) and AES-256-CBC"
             }
-            Self::KeyPassphrase => "key passphrase must be 8-128 printable ASCII characters",
+            Self::KeyPassphrase => {
+                "key passphrase must be 8-128 printable ASCII characters and must decrypt the key"
+            }
             Self::CredentialMix => {
                 "enterprise credentials and a Wi-Fi passphrase must not be staged together"
+            }
+            Self::KeyStoreInsufficient => {
+                "this device cannot protect an enterprise private key at the level this build requires"
+            }
+            Self::KekExists => "a key-encryption key already exists for this connection",
+            Self::Vault => "the vault is unavailable or failed",
+            Self::KeyCertMismatch => {
+                "the key carries a public point that is not the one in the leaf certificate"
             }
         };
         f.write_str(message)
     }
 }
 
-impl std::error::Error for ConfigError {}
+impl core::error::Error for ConfigError {}
 
 /// Result of staging a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,27 +512,17 @@ fn is_valid_port(port: &str) -> bool {
 
 // --- Committed configuration ---------------------------------------------------
 
-/// Best-effort overwrite of a secret before its memory is released (REQ-SEC-013). Copies the
-/// allocator or the BLE stack made earlier are not reachable from here, so this narrows the
-/// exposure window; it is not a guarantee.
-pub fn scrub(text: &mut String) {
-    let mut bytes = core::mem::take(text).into_bytes();
-    bytes.iter_mut().for_each(|byte| *byte = 0);
-    core::hint::black_box(&bytes);
-}
-
-/// The EAP-TLS credentials of an enterprise configuration (REQ-ENT-003). The key is encrypted
-/// (PKCS#8) but its passphrase is stored beside it, which the firmware needs for every
-/// reconnect; protection at rest therefore comes from flash and NVS encryption, not from the
-/// PKCS#8 envelope. `Debug` never shows the key or the passphrase; both are overwritten on drop.
+/// The EAP-TLS credentials of an enterprise configuration (REQ-ENT-003, REQ-VAULT-003). The private
+/// key is **not** here and neither is its passphrase: `sealed_key` is the vault record, an
+/// AES-256-GCM ciphertext that only the vault-held KEK can open (REQ-VAULT-005). Everything in this
+/// value is public or encrypted, so it needs no scrubbing and its `Debug` can show sizes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnterpriseCredentials {
     pub identity: String,
     /// Normalised PEM chain: the client (leaf) certificate first, then the issuing CAs.
     pub chain_pem: String,
-    /// Normalised PEM `ENCRYPTED PRIVATE KEY`.
-    pub key_pem: String,
-    pub key_passphrase: String,
+    /// The vault record holding the sealed PKCS#8 DER of the private key.
+    pub sealed_key: Vec<u8>,
 }
 
 impl EnterpriseCredentials {
@@ -499,41 +539,27 @@ impl EnterpriseCredentials {
     }
 }
 
-impl Drop for EnterpriseCredentials {
-    fn drop(&mut self) {
-        scrub(&mut self.key_passphrase);
-        scrub(&mut self.key_pem);
-    }
-}
-
 impl fmt::Debug for EnterpriseCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EnterpriseCredentials")
             .field("identity", &self.identity)
             .field("chain_bytes", &self.chain_pem.len())
-            .field("key", &"<redacted>")
-            .field("key_passphrase", &"<redacted>")
+            .field("sealed_key_bytes", &self.sealed_key.len())
             .finish()
     }
 }
 
 /// The complete, validated configuration. Its `Debug` output never contains the
-/// passphrase and reduces the URL to scheme and host (REQ-SEC-001). The passphrase is
-/// overwritten when the value is dropped. In an enterprise mode `password` is empty and
-/// `enterprise` is set; in a personal mode it is the other way round.
+/// passphrase and reduces the URL to scheme and host (REQ-SEC-001). The passphrase is a
+/// [`SecretString`] and is overwritten when the value is dropped. In an enterprise mode `password`
+/// is empty and `enterprise` is set; in a personal mode it is the other way round.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceConfig {
     pub ssid: String,
-    pub password: String,
+    pub password: SecretString,
     pub mode: WifiMode,
     pub telemetry_url: String,
     pub enterprise: Option<EnterpriseCredentials>,
-}
-
-impl Drop for DeviceConfig {
-    fn drop(&mut self) {
-        scrub(&mut self.password);
-    }
 }
 
 impl fmt::Debug for DeviceConfig {
@@ -548,15 +574,14 @@ impl fmt::Debug for DeviceConfig {
     }
 }
 
-/// Borrowed enterprise values on their way into [`build_config`].
+/// Borrowed enterprise values on their way into [`build_config`]: what is public or encrypted.
 struct EnterpriseInput<'a> {
     identity: &'a str,
     chain_pem: &'a str,
-    key_pem: &'a str,
-    key_passphrase: &'a str,
+    sealed_key: &'a [u8],
 }
 
-/// Validate a complete configuration (used by commit and by loading from NVS).
+/// Validate a complete configuration (used by commit and by loading from the store).
 fn build_config(
     ssid: &str,
     password: &str,
@@ -575,24 +600,17 @@ fn build_config(
         let Some(input) = enterprise else {
             return Err(ConfigError::Incomplete);
         };
-        if input.identity.is_empty()
-            || input.chain_pem.is_empty()
-            || input.key_pem.is_empty()
-            || input.key_passphrase.is_empty()
-        {
+        if input.identity.is_empty() || input.chain_pem.is_empty() || input.sealed_key.is_empty() {
             return Err(ConfigError::Incomplete);
         }
         validate_identity(input.identity)?;
         let chain_pem = normalize_pem(input.chain_pem);
         validate_chain(&chain_pem)?;
-        let key_pem = normalize_pem(input.key_pem);
-        validate_key(&key_pem)?;
-        validate_key_passphrase(input.key_passphrase)?;
+        parse_record(input.sealed_key).map_err(|_| ConfigError::KeyInvalid)?;
         Some(EnterpriseCredentials {
             identity: input.identity.to_string(),
             chain_pem,
-            key_pem,
-            key_passphrase: input.key_passphrase.to_string(),
+            sealed_key: input.sealed_key.to_vec(),
         })
     } else {
         if enterprise.is_some() {
@@ -604,7 +622,7 @@ fn build_config(
     validate_telemetry_url(url)?;
     Ok(DeviceConfig {
         ssid: ssid.to_string(),
-        password: password.to_string(),
+        password: SecretString::from_text(password),
         mode,
         telemetry_url: url.to_string(),
         enterprise: credentials,
@@ -623,16 +641,18 @@ pub enum ProvisioningState {
     Faulted,
 }
 
+/// Values written over BLE and not yet committed. The secrets are [`SecretString`]s, so they are
+/// scrubbed whenever a slot is replaced, cleared or dropped, on every path (REQ-RAII-001).
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Staged {
     ssid: Option<String>,
-    password: Option<String>,
+    password: Option<SecretString>,
     mode: Option<WifiMode>,
     telemetry_url: Option<String>,
     identity: Option<String>,
     chain_pem: Option<String>,
-    key_pem: Option<String>,
-    key_passphrase: Option<String>,
+    key_pem: Option<SecretString>,
+    key_passphrase: Option<SecretString>,
 }
 
 impl Staged {
@@ -641,21 +661,6 @@ impl Staged {
             || self.chain_pem.is_some()
             || self.key_pem.is_some()
             || self.key_passphrase.is_some()
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        for secret in [
-            self.password.as_mut(),
-            self.key_passphrase.as_mut(),
-            self.key_pem.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            scrub(secret);
-        }
     }
 }
 
@@ -685,8 +690,15 @@ pub struct StoredValues<'a> {
     pub telemetry_url: Option<&'a str>,
     pub identity: Option<&'a str>,
     pub chain_pem: Option<&'a str>,
-    pub key_pem: Option<&'a str>,
-    pub key_passphrase: Option<&'a str>,
+    /// The vault record of the sealed enterprise key (REQ-VAULT-003).
+    pub sealed_key: Option<&'a [u8]>,
+    /// What the device's key store really provides (REQ-KEY-001). A committed enterprise
+    /// configuration is only trusted when this meets the build's requirement.
+    pub key_protection: KeyProtection,
+    /// The vault can still open the sealed key (REQ-VAULT-005): a TEE (0.8.0) still held the KEK, the
+    /// hardware vault (0.9.0) has its root key and its handle. A committed enterprise configuration whose KEK
+    /// is gone cannot be opened and is faulted.
+    pub kek_present: bool,
 }
 
 /// REQ-PROV-012: true when what was read back from storage is exactly `config`. Used to confirm
@@ -728,6 +740,12 @@ pub struct Provisioning {
     state: ProvisioningState,
     staged: Staged,
     committed: Option<DeviceConfig>,
+    key_protection: KeyProtection,
+    /// A KEK was created for the current connection and has not been used yet (REQ-VAULT-001).
+    kek_ready: bool,
+    /// Counts every change to what is staged (a write, a clear, a wipe). A commit that was prepared
+    /// earlier (its key decrypted in slices) is refused when this has moved (REQ-EMB-002).
+    generation: u32,
 }
 
 impl Default for Provisioning {
@@ -746,7 +764,9 @@ impl fmt::Debug for Provisioning {
             .field("staged_telemetry_url", &self.staged.telemetry_url.is_some())
             .field("staged_identity", &self.staged.identity.is_some())
             .field("staged_chain_bytes", &self.staged.chain_pem.as_ref().map(String::len))
-            .field("staged_key_bytes", &self.staged.key_pem.as_ref().map(String::len))
+            .field("staged_key_bytes", &self.staged.key_pem.as_ref().map(SecretString::len))
+            .field("key_protection", &self.key_protection)
+            .field("kek_ready", &self.kek_ready)
             .field("staged_key_passphrase", &self.staged.key_passphrase.is_some())
             .field("committed", &self.committed)
             .finish()
@@ -755,6 +775,18 @@ impl fmt::Debug for Provisioning {
 
 fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
+}
+
+fn set_secret_slot(
+    slot: &mut Option<SecretString>,
+    value: Option<SecretString>,
+) -> UpdateOutcome {
+    if *slot == value {
+        UpdateOutcome::Unchanged
+    } else {
+        *slot = value;
+        UpdateOutcome::Changed
+    }
 }
 
 fn set_slot(slot: &mut Option<String>, value: Option<String>) -> UpdateOutcome {
@@ -793,18 +825,76 @@ fn append_chunk(
     Ok(UpdateOutcome::Changed)
 }
 
+/// [`append_chunk`] for a secret: the buffer is reserved once, at its maximum size, so a chunked
+/// upload never reallocates (a reallocation would leave an unscrubbed copy in the heap).
+fn append_secret_chunk(
+    slot: &mut Option<SecretString>,
+    chunk: &str,
+    max_bytes: usize,
+    too_large: ConfigError,
+) -> Result<UpdateOutcome, ConfigError> {
+    if chunk.is_empty() {
+        return Ok(if slot.take().is_some() {
+            UpdateOutcome::Changed
+        } else {
+            UpdateOutcome::Unchanged
+        });
+    }
+    if !chunk.bytes().all(is_pem_text_byte) {
+        return Err(ConfigError::PemFormat);
+    }
+    let current = slot.as_ref().map_or(0, SecretString::len);
+    if current + chunk.len() > max_bytes {
+        return Err(too_large);
+    }
+    slot.get_or_insert_with(SecretString::new)
+        .append_within(chunk, max_bytes)
+        .map_err(|_| too_large)?;
+    Ok(UpdateOutcome::Changed)
+}
+
 impl Provisioning {
-    /// First-use state: nothing committed, nothing staged.
+    /// First-use state: nothing committed, nothing staged, and no key store (the weakest level).
+    /// Enterprise credentials are refused until [`Provisioning::with_key_protection`] says the
+    /// device can protect them (REQ-KEY-001).
     #[must_use]
     pub fn new() -> Self {
         Self {
             state: ProvisioningState::Unprovisioned,
             staged: Staged::default(),
             committed: None,
+            key_protection: KeyProtection::None,
+            kek_ready: false,
+            generation: 0,
         }
     }
 
-    /// REQ-PROV-006: build the state from what was read back from NVS (personal configurations).
+    /// First-use state on a device whose key store provides `key_protection` (REQ-KEY-001).
+    #[must_use]
+    pub fn with_key_protection(key_protection: KeyProtection) -> Self {
+        Self {
+            key_protection,
+            ..Self::new()
+        }
+    }
+
+    /// What the device's key store provides, as measured at boot.
+    #[must_use]
+    pub const fn key_protection(&self) -> KeyProtection {
+        self.key_protection
+    }
+
+    /// REQ-KEY-001: enterprise material is accepted only when the key store meets the build's
+    /// requirement.
+    fn ensure_key_store(&self) -> Result<(), ConfigError> {
+        if key_store_allows(self.key_protection) {
+            Ok(())
+        } else {
+            Err(ConfigError::KeyStoreInsufficient)
+        }
+    }
+
+    /// REQ-PROV-006: build the state from what was read back from the store (personal configurations).
     /// See [`Provisioning::from_stored_values`].
     #[must_use]
     pub fn from_stored(
@@ -824,7 +914,7 @@ impl Provisioning {
         })
     }
 
-    /// REQ-PROV-006: build the state from what was read back from NVS.
+    /// REQ-PROV-006: build the state from what was read back from the store.
     ///
     /// - no commit marker: `Unprovisioned`; stray values (an interrupted commit, or data from
     ///   firmware older than 0.4.0) are ignored and later overwritten;
@@ -832,48 +922,60 @@ impl Provisioning {
     /// - marker but missing or invalid values: `Faulted` (nothing may be written).
     #[must_use]
     pub fn from_stored_values(values: &StoredValues<'_>) -> Self {
-        if !values.done {
-            return Self::new();
-        }
-        match Self::build_stored(values) {
-            Some(config) => Self {
-                state: ProvisioningState::Locked,
-                staged: Staged::default(),
-                committed: Some(config),
-            },
-            None => Self {
-                state: ProvisioningState::Faulted,
-                staged: Staged::default(),
-                committed: None,
-            },
-        }
+        let mut provisioning = if values.done {
+            match Self::build_stored(values) {
+                Some(config) => Self {
+                    state: ProvisioningState::Locked,
+                    staged: Staged::default(),
+                    committed: Some(config),
+                    key_protection: KeyProtection::None,
+                    kek_ready: false,
+                    generation: 0,
+                },
+                None => Self {
+                    state: ProvisioningState::Faulted,
+                    staged: Staged::default(),
+                    committed: None,
+                    key_protection: KeyProtection::None,
+                    kek_ready: false,
+                    generation: 0,
+                },
+            }
+        } else {
+            Self::new()
+        };
+        provisioning.key_protection = values.key_protection;
+        provisioning
     }
 
     fn build_stored(values: &StoredValues<'_>) -> Option<DeviceConfig> {
         let ssid = normalize_ssid(values.ssid?);
         let mode = WifiMode::parse(values.mode?)?;
         let url = normalize_telemetry_url(values.telemetry_url?);
+        let trim = ['\r', '\n'];
         if mode.is_enterprise() {
-            let password = values.password.map(normalize_password).unwrap_or_default();
+            // A device that lost its key store (or never had the required one), or whose KEK is gone,
+            // must not use a stored enterprise key: fail closed (REQ-KEY-001, REQ-VAULT-005).
+            if !key_store_allows(values.key_protection) || !values.kek_present {
+                return None;
+            }
+            let password = SecretString::from_text_trim_end(values.password.unwrap_or(""), &trim);
             let identity = normalize_identity(values.identity?);
-            let key_passphrase = normalize_password(values.key_passphrase?);
             let input = EnterpriseInput {
                 identity: &identity,
                 chain_pem: values.chain_pem?,
-                key_pem: values.key_pem?,
-                key_passphrase: &key_passphrase,
+                sealed_key: values.sealed_key?,
             };
-            build_config(&ssid, &password, mode, &url, Some(input)).ok()
+            build_config(&ssid, password.expose(), mode, &url, Some(input)).ok()
         } else {
             if values.identity.is_some()
                 || values.chain_pem.is_some()
-                || values.key_pem.is_some()
-                || values.key_passphrase.is_some()
+                || values.sealed_key.is_some()
             {
                 return None;
             }
-            let password = normalize_password(values.password?);
-            build_config(&ssid, &password, mode, &url, None).ok()
+            let password = SecretString::from_text_trim_end(values.password?, &trim);
+            build_config(&ssid, password.expose(), mode, &url, None).ok()
         }
     }
 
@@ -913,6 +1015,9 @@ impl Provisioning {
             missing.push(ConfigField::Ssid);
         }
         if self.staged_mode().is_enterprise() {
+            if !self.kek_ready {
+                missing.push(ConfigField::Kek);
+            }
             if self.staged.identity.is_none() {
                 missing.push(ConfigField::Identity);
             }
@@ -942,6 +1047,7 @@ impl Provisioning {
             return false;
         }
         self.staged = Staged::default();
+        self.bump();
         true
     }
 
@@ -964,6 +1070,23 @@ impl Provisioning {
         }
     }
 
+    /// REQ-RAII-006: clear the secret of the committed configuration (the personal Wi-Fi passphrase)
+    /// once the Wi-Fi session owns its own copy, so the shared state does not keep a second copy in
+    /// RAM for the life of the device. An enterprise configuration has nothing secret to release: its
+    /// key exists in RAM only while a session is being started (REQ-VAULT-005). The rest of the
+    /// configuration stays and the state stays `Locked`. Returns true when something was cleared;
+    /// calling it again returns false.
+    pub fn release_secrets(&mut self) -> bool {
+        let Some(config) = self.committed.as_mut() else {
+            return false;
+        };
+        if config.password.is_empty() {
+            return false;
+        }
+        config.password.clear();
+        true
+    }
+
     /// REQ-SEC-013: factory reset of the in-memory state. Drops the committed configuration and
     /// everything staged (overwriting the passphrases) and returns to `Unprovisioned`. The caller
     /// erases storage first, while holding the same lock that serialises `commit`.
@@ -971,6 +1094,18 @@ impl Provisioning {
         self.committed = None;
         self.staged = Staged::default();
         self.state = ProvisioningState::Unprovisioned;
+        self.kek_ready = false;
+        self.bump();
+    }
+
+    const fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The staging generation: it moves whenever what is staged changes.
+    #[must_use]
+    pub const fn generation(&self) -> u32 {
+        self.generation
     }
 
     const fn ensure_writable(&self) -> Result<(), ConfigError> {
@@ -1003,12 +1138,15 @@ impl Provisioning {
                 set_slot(&mut self.staged.ssid, non_empty(value))
             }
             ConfigField::Password => {
-                let value = normalize_password(text);
-                validate_passphrase(&value)?;
-                set_slot(&mut self.staged.password, Some(value))
+                let value = SecretString::from_text_trim_end(text, &['\r', '\n']);
+                validate_passphrase(value.expose())?;
+                set_secret_slot(&mut self.staged.password, Some(value))
             }
             ConfigField::Mode => {
                 let mode = WifiMode::parse(text).ok_or(ConfigError::ModeInvalid)?;
+                if mode.is_enterprise() {
+                    self.ensure_key_store()?;
+                }
                 if self.staged.mode == Some(mode) {
                     UpdateOutcome::Unchanged
                 } else {
@@ -1024,85 +1162,225 @@ impl Provisioning {
             ConfigField::Identity => {
                 let value = normalize_identity(text);
                 if !value.is_empty() {
+                    self.ensure_key_store()?;
                     validate_identity(&value)?;
                 }
                 set_slot(&mut self.staged.identity, non_empty(value))
             }
-            ConfigField::Chain => append_chunk(
-                &mut self.staged.chain_pem,
-                text,
-                MAX_ENT_CHAIN_BYTES,
-                ConfigError::ChainTooLarge,
-            )?,
-            ConfigField::Key => append_chunk(
-                &mut self.staged.key_pem,
-                text,
-                MAX_ENT_KEY_BYTES,
-                ConfigError::KeyTooLarge,
-            )?,
-            ConfigField::KeyPassphrase => {
-                let value = normalize_password(text);
-                if !value.is_empty() {
-                    validate_key_passphrase(&value)?;
+            ConfigField::Chain => {
+                if !text.is_empty() {
+                    self.ensure_key_store()?;
                 }
-                set_slot(&mut self.staged.key_passphrase, non_empty(value))
+                append_chunk(
+                    &mut self.staged.chain_pem,
+                    text,
+                    MAX_ENT_CHAIN_BYTES,
+                    ConfigError::ChainTooLarge,
+                )?
             }
+            ConfigField::Key => {
+                if !text.is_empty() {
+                    self.ensure_key_store()?;
+                }
+                append_secret_chunk(
+                    &mut self.staged.key_pem,
+                    text,
+                    MAX_ENT_KEY_BYTES,
+                    ConfigError::KeyTooLarge,
+                )?
+            }
+            ConfigField::KeyPassphrase => {
+                let value = SecretString::from_text_trim_end(text, &['\r', '\n']);
+                let slot_value = if value.is_empty() {
+                    None
+                } else {
+                    self.ensure_key_store()?;
+                    validate_key_passphrase(value.expose())?;
+                    Some(value)
+                };
+                set_secret_slot(&mut self.staged.key_passphrase, slot_value)
+            }
+            // The KEK is created by `kek-init`, never staged; the GATT profile has no such write.
+            ConfigField::Kek => return Err(ConfigError::Incomplete),
         };
+        if outcome == UpdateOutcome::Changed {
+            self.bump();
+        }
         Ok(outcome)
     }
 
-    /// Validate the staged values as a whole without changing any state.
+    /// REQ-VAULT-001: the vault makes a fresh KEK (`kek-init`). Allowed only while unprovisioned, on a
+    /// device whose key store meets the requirement, and only once per connection: the KEK lives
+    /// until the commit, a failed commit, the end of the connection or a personality reset
+    /// ([`Provisioning::discard_kek`]), so an IV can never repeat under one KEK.
     ///
     /// # Errors
-    /// [`ConfigError::Incomplete`] when a required value is missing, the cross-field
-    /// validation error otherwise, or `Locked` / `Faulted`.
-    pub fn prepare_commit(&self) -> Result<DeviceConfig, ConfigError> {
+    /// `Locked` / `Faulted`, [`ConfigError::KeyStoreInsufficient`], [`ConfigError::KekExists`],
+    /// [`ConfigError::Vault`].
+    pub fn init_kek(&mut self, vault: &mut dyn KeyVault) -> Result<(), ConfigError> {
         self.ensure_writable()?;
+        self.ensure_key_store()?;
+        if self.kek_ready {
+            return Err(ConfigError::KekExists);
+        }
+        match vault.generate_kek() {
+            Ok(()) => {
+                self.kek_ready = true;
+                self.bump();
+                Ok(())
+            }
+            Err(VaultError::KekExists) => {
+                // A KEK of unknown history (an earlier connection, a crash): never reuse it.
+                let _ = vault.clear_kek();
+                Err(ConfigError::KekExists)
+            }
+            Err(_) => Err(ConfigError::Vault),
+        }
+    }
+
+    /// True while a KEK created in this connection has not been used (REQ-VAULT-001).
+    #[must_use]
+    pub const fn kek_ready(&self) -> bool {
+        self.kek_ready
+    }
+
+    /// REQ-VAULT-002: destroy the KEK of an unprovisioned device. Called when a BLE connection
+    /// starts or ends, so a KEK never outlives the connection that created it. Returns true when
+    /// one was destroyed. No effect once locked or faulted (the committed KEK must stay).
+    pub fn discard_kek(&mut self, vault: &mut dyn KeyVault) -> bool {
+        if self.state != ProvisioningState::Unprovisioned || !self.kek_ready {
+            return false;
+        }
+        let _ = vault.clear_kek();
+        self.kek_ready = false;
+        self.bump();
+        true
+    }
+
+    /// REQ-VAULT-005: at boot, make sure a committed enterprise key can really be opened. When it
+    /// cannot (the KEK is gone, the record does not authenticate, the vault is unavailable) the
+    /// device becomes `Faulted`: no writes, no Wi-Fi, a personality reset is the way out. Returns
+    /// false in that case. Personal configurations and other states are not touched.
+    pub fn verify_vault(&mut self, vault: &mut dyn KeyVault) -> bool {
+        if self.state != ProvisioningState::Locked {
+            return true;
+        }
+        let Some(enterprise) = self
+            .committed
+            .as_ref()
+            .and_then(|config| config.enterprise.as_ref())
+        else {
+            return true;
+        };
+        if crate::vault::open_enterprise_key(vault, &enterprise.sealed_key).is_ok() {
+            return true;
+        }
+        self.committed = None;
+        self.state = ProvisioningState::Faulted;
+        false
+    }
+
+    fn destroy_kek(&mut self, vault: &mut dyn KeyVault) {
+        let _ = vault.clear_kek();
+        self.kek_ready = false;
+        self.bump();
+    }
+
+    /// Validate the staged values as a whole **without** touching the vault: everything that can be
+    /// judged from the staged text. A wrong passphrase is only found by the commit, which decrypts
+    /// the key (that costs seconds, so it is not repeated for every status update).
+    ///
+    /// # Errors
+    /// [`ConfigError::Incomplete`] when a required value (or the KEK) is missing, the cross-field
+    /// validation error otherwise, or `Locked` / `Faulted`.
+    pub fn prepare_commit(&self) -> Result<(), ConfigError> {
+        self.ensure_writable()?;
+        let mode = self.staged_mode();
+        if mode.is_enterprise() {
+            self.ensure_key_store()?;
+        }
         if self.credential_mix() {
             return Err(ConfigError::CredentialMix);
         }
-        let mode = self.staged_mode();
+        if mode.is_enterprise() {
+            if !self.kek_ready {
+                return Err(ConfigError::Incomplete);
+            }
+            self.validated_enterprise().map(|_| ())
+        } else {
+            self.validated_personal().map(|_| ())
+        }
+    }
+
+    fn validated_personal(&self) -> Result<DeviceConfig, ConfigError> {
         let ssid = self.staged.ssid.as_deref().ok_or(ConfigError::Incomplete)?;
         let url = self
             .staged
             .telemetry_url
             .as_deref()
             .ok_or(ConfigError::Incomplete)?;
-        if mode.is_enterprise() {
-            let input = EnterpriseInput {
-                identity: self
-                    .staged
-                    .identity
-                    .as_deref()
-                    .ok_or(ConfigError::Incomplete)?,
-                chain_pem: self
-                    .staged
-                    .chain_pem
-                    .as_deref()
-                    .ok_or(ConfigError::Incomplete)?,
-                key_pem: self
-                    .staged
-                    .key_pem
-                    .as_deref()
-                    .ok_or(ConfigError::Incomplete)?,
-                key_passphrase: self
-                    .staged
-                    .key_passphrase
-                    .as_deref()
-                    .ok_or(ConfigError::Incomplete)?,
-            };
-            build_config(ssid, "", mode, url, Some(input))
-        } else {
-            let password = self
-                .staged
-                .password
-                .as_deref()
-                .ok_or(ConfigError::Incomplete)?;
-            build_config(ssid, password, mode, url, None)
-        }
+        let password = self
+            .staged
+            .password
+            .as_ref()
+            .map(SecretString::expose)
+            .ok_or(ConfigError::Incomplete)?;
+        build_config(ssid, password, self.staged_mode(), url, None)
     }
 
-    /// REQ-PROV-008: validate, persist, then lock - in that order.
+    /// Everything about an enterprise configuration that is checked without decrypting the key:
+    /// the identity, the chain, the PEM envelope of the key (REQ-ENT-002) and the passphrase's form.
+    fn validated_enterprise(&self) -> Result<EnterpriseDraft<'_>, ConfigError> {
+        let ssid = self.staged.ssid.as_deref().ok_or(ConfigError::Incomplete)?;
+        let url = self
+            .staged
+            .telemetry_url
+            .as_deref()
+            .ok_or(ConfigError::Incomplete)?;
+        let identity = self
+            .staged
+            .identity
+            .as_deref()
+            .ok_or(ConfigError::Incomplete)?;
+        let chain_raw = self
+            .staged
+            .chain_pem
+            .as_deref()
+            .ok_or(ConfigError::Incomplete)?;
+        let key_raw = self
+            .staged
+            .key_pem
+            .as_ref()
+            .ok_or(ConfigError::Incomplete)?;
+        let passphrase = self
+            .staged
+            .key_passphrase
+            .as_ref()
+            .ok_or(ConfigError::Incomplete)?;
+        if ssid.is_empty() || url.is_empty() {
+            return Err(ConfigError::Incomplete);
+        }
+        validate_ssid(ssid)?;
+        validate_identity(identity)?;
+        let chain_pem = normalize_pem(chain_raw);
+        validate_chain(&chain_pem)?;
+        let key_pem = normalize_pem_secret(key_raw.expose());
+        validate_key(key_pem.expose())?;
+        validate_key_passphrase(passphrase.expose())?;
+        validate_telemetry_url(url)?;
+        Ok(EnterpriseDraft {
+            ssid,
+            url,
+            identity,
+            chain_pem,
+            key_pem,
+            passphrase,
+        })
+    }
+
+    /// REQ-PROV-008: validate, persist, then lock - in that order. Personal modes only: an enterprise
+    /// commit needs the vault, see [`Provisioning::commit_with_vault`] (here it is refused with
+    /// [`ConfigError::Vault`]).
     ///
     /// `persist` must store the complete configuration durably (commit marker last). If it
     /// fails, the device stays unprovisioned and the client may retry.
@@ -1114,11 +1392,189 @@ impl Provisioning {
     where
         F: FnOnce(&DeviceConfig) -> Result<(), E>,
     {
-        let config = self.prepare_commit().map_err(CommitError::Rejected)?;
-        persist(&config).map_err(CommitError::Persist)?;
+        self.commit_with_vault(&mut NullVault, persist)
+    }
+
+    /// REQ-VAULT-002 to REQ-VAULT-004: [`Provisioning::commit`] for every mode, all at once: the
+    /// staged key is decrypted with its passphrase (every PBKDF2 iteration without a break), checked
+    /// and sealed once under the KEK, and only the record is persisted. Host tests and the lab build
+    /// use this; the firmware uses [`Provisioning::begin_commit`] so that the Embassy executor gets a
+    /// turn between slices of the decryption.
+    ///
+    /// The KEK is destroyed whenever it has been used and the commit still does not complete (a
+    /// failed read-back, a failed persist): a retry needs a fresh `kek-init`, so the same KEK can
+    /// never encrypt twice. A refusal before the vault is called (a wrong passphrase, a wrong curve)
+    /// leaves the KEK and the staged values alone, so the client can correct and commit again.
+    ///
+    /// # Errors
+    /// As [`Provisioning::commit`].
+    pub fn commit_with_vault<E, F>(
+        &mut self,
+        vault: &mut dyn KeyVault,
+        persist: F,
+    ) -> Result<(), CommitError<E>>
+    where
+        F: FnOnce(&DeviceConfig) -> Result<(), E>,
+    {
+        let mut prepared = self.begin_commit().map_err(CommitError::Rejected)?;
+        prepared.step(u32::MAX);
+        self.commit_prepared(vault, prepared, persist)
+    }
+
+    /// REQ-EMB-001, REQ-EMB-002: the first stage of a commit that does not block the executor.
+    /// Validates everything that can be judged from the staged text (as
+    /// [`Provisioning::prepare_commit`]) and, for an enterprise mode, starts decrypting the staged
+    /// key. The caller runs [`PreparedCommit::step`] with a yield between calls and then
+    /// [`Provisioning::commit_prepared`]. Nothing is changed here: a prepared commit that is dropped
+    /// (a reset, a disconnect) leaves the state exactly as it was.
+    ///
+    /// # Errors
+    /// The errors of [`Provisioning::prepare_commit`], and `KeyInvalid` / `KeyProtection` for a key
+    /// that is not protected as the policy requires.
+    pub fn begin_commit(&self) -> Result<PreparedCommit, ConfigError> {
+        self.prepare_commit()?;
+        let decryption = if self.staged_mode().is_enterprise() {
+            let draft = self.validated_enterprise()?;
+            Some(begin_key_decryption(
+                draft.key_pem.expose(),
+                draft.passphrase.expose(),
+            )?)
+        } else {
+            None
+        };
+        Ok(PreparedCommit {
+            generation: self.generation,
+            decryption,
+        })
+    }
+
+    /// REQ-EMB-002: the last stage of a commit that was prepared with [`Provisioning::begin_commit`]:
+    /// finish the decryption, check that nothing was staged, cleared or wiped meanwhile (otherwise the
+    /// decrypted key could belong to values that are no longer there), validate again, seal, persist
+    /// and lock, exactly as [`Provisioning::commit_with_vault`].
+    ///
+    /// # Errors
+    /// As [`Provisioning::commit`]; `Incomplete` when the staging moved or the decryption is not done.
+    pub fn commit_prepared<E, F>(
+        &mut self,
+        vault: &mut dyn KeyVault,
+        prepared: PreparedCommit,
+        persist: F,
+    ) -> Result<(), CommitError<E>>
+    where
+        F: FnOnce(&DeviceConfig) -> Result<(), E>,
+    {
+        if prepared.generation != self.generation {
+            return Err(CommitError::Rejected(ConfigError::Incomplete));
+        }
+        let der = prepared.finish().map_err(CommitError::Rejected)?;
+        self.prepare_commit().map_err(CommitError::Rejected)?;
+        let config = if self.staged_mode().is_enterprise() {
+            let der = der.ok_or(CommitError::Rejected(ConfigError::Incomplete))?;
+            let sealed = {
+                let draft = self.validated_enterprise().map_err(CommitError::Rejected)?;
+                // The borrows of the draft end with this statement; its key and passphrase copies
+                // are scrubbed when it is dropped at the end of the block.
+                let outcome = seal_decrypted_key(vault, &draft.chain_pem, &der);
+                outcome.map(|record| {
+                    (
+                        draft.ssid.to_string(),
+                        draft.url.to_string(),
+                        draft.identity.to_string(),
+                        draft.chain_pem.clone(),
+                        record,
+                    )
+                })
+            };
+            match sealed {
+                Ok((ssid, url, identity, chain_pem, record)) => build_config(
+                    &ssid,
+                    "",
+                    self.staged_mode(),
+                    &url,
+                    Some(EnterpriseInput {
+                        identity: &identity,
+                        chain_pem: &chain_pem,
+                        sealed_key: &record,
+                    }),
+                )
+                .map_err(CommitError::Rejected)?,
+                Err(failure) => {
+                    if failure.kek_consumed {
+                        self.destroy_kek(vault);
+                    }
+                    return Err(CommitError::Rejected(failure.error));
+                }
+            }
+        } else {
+            self.validated_personal().map_err(CommitError::Rejected)?
+        };
+        if let Err(error) = persist(&config) {
+            if config.enterprise.is_some() {
+                self.destroy_kek(vault);
+            }
+            return Err(CommitError::Persist(error));
+        }
         self.committed = Some(config);
         self.state = ProvisioningState::Locked;
         self.staged = Staged::default();
+        self.bump();
         Ok(())
     }
+}
+
+/// A commit in progress: what [`Provisioning::begin_commit`] returns (REQ-EMB-001, REQ-EMB-002).
+/// For a personal mode there is nothing to compute; for an enterprise mode it owns the stepped
+/// decryption of the uploaded key. Dropping it abandons the work and scrubs its state.
+pub struct PreparedCommit {
+    generation: u32,
+    decryption: Option<KeyDecryption>,
+}
+
+impl PreparedCommit {
+    /// Run at most `max_iterations` more PBKDF2 iterations. Returns true when the commit is ready for
+    /// [`Provisioning::commit_prepared`] (always true for a personal mode).
+    pub fn step(&mut self, max_iterations: u32) -> bool {
+        match self.decryption.as_mut() {
+            Some(decryption) => decryption.step(max_iterations),
+            None => true,
+        }
+    }
+
+    /// PBKDF2 iterations still to run (0 for a personal mode).
+    #[must_use]
+    pub const fn remaining_iterations(&self) -> u32 {
+        match &self.decryption {
+            Some(decryption) => decryption.remaining_iterations(),
+            None => 0,
+        }
+    }
+
+    /// True for an enterprise commit.
+    #[must_use]
+    pub const fn is_enterprise(&self) -> bool {
+        self.decryption.is_some()
+    }
+
+    fn finish(self) -> Result<Option<SecretBytes>, ConfigError> {
+        match self.decryption {
+            None => Ok(None),
+            Some(decryption) => {
+                if decryption.remaining_iterations() != 0 {
+                    return Err(ConfigError::Incomplete);
+                }
+                decryption.finish().map(Some)
+            }
+        }
+    }
+}
+
+/// The enterprise values of a commit that have passed every check that does not need the vault.
+struct EnterpriseDraft<'a> {
+    ssid: &'a str,
+    url: &'a str,
+    identity: &'a str,
+    chain_pem: String,
+    key_pem: SecretString,
+    passphrase: &'a SecretString,
 }

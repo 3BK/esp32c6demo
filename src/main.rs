@@ -1,35 +1,37 @@
 //! Firmware entry point.
 //!
-//! All ESP-IDF specific code is compiled only for the ESP-IDF target. On any other target this
-//! binary is a stub, which lets `cargo test` and `cargo clippy` run on a normal build host without
-//! an ESP-IDF toolchain.
+//! The firmware runs on `esp-hal` and `esp-rtos` with the Embassy executor: no ESP-IDF, no FreeRTOS.
+//! Everything that touches hardware is in `src/fw/` and is compiled only for `target_os = "none"`
+//! (`riscv32imac-unknown-none-elf`). On any other target this binary is a stub, which lets
+//! `cargo test` and `cargo clippy` run on a normal build host.
 //!
-//! BLE adapters (exactly one is compiled in; see `docs/BLE-LAYER.md`):
-//! - default: `ble_wrapper.rs`, built on the `esp32-nimble` crate;
-//! - feature `ble-idf`: `ble_idf.rs`, built directly on the ESP-IDF NimBLE host.
+//! The `unsafe_code` lint is allowed here only because the `esp-hal` entry macro and the
+//! `esp_app_desc!` macro expand to `unsafe` attributes. No `unsafe` is written in this crate's own
+//! firmware code; `scripts/validate_contracts.py` checks that.
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
+#![allow(unsafe_code)]
 
-#[cfg(target_os = "espidf")]
-mod ble_common;
-#[cfg(all(target_os = "espidf", feature = "ble-idf"))]
-mod ble_idf;
-#[cfg(all(target_os = "espidf", not(feature = "ble-idf")))]
-mod ble_wrapper;
-#[cfg(target_os = "espidf")]
-mod firmware;
-#[cfg(target_os = "espidf")]
-mod platform;
-#[cfg(target_os = "espidf")]
-mod storage;
+#[cfg(target_os = "none")]
+extern crate alloc;
 
-#[cfg(target_os = "espidf")]
-fn main() -> anyhow::Result<()> {
-    firmware::run()
+#[cfg(target_os = "none")]
+mod fw;
+
+// The app descriptor the ESP-IDF second-stage bootloader expects (verified in the esp-hal examples).
+#[cfg(target_os = "none")]
+esp_bootloader_esp_idf::esp_app_desc!();
+
+#[cfg(target_os = "none")]
+#[esp_hal::main]
+async fn main(spawner: embassy_executor::Spawner) -> ! {
+    fw::run(spawner).await
 }
 
-#[cfg(not(target_os = "espidf"))]
+#[cfg(not(target_os = "none"))]
 fn main() {
     eprintln!(
-        "esp32c6-freertos-demo is firmware: build it with `cargo fw --locked` \
+        "esp32c6-embassy-demo is firmware: build it with `cargo fw --locked` \
          (see docs/BUILD-AND-TEST.md)."
     );
     std::process::exit(2);
