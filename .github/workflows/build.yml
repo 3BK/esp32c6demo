@@ -1,12 +1,13 @@
 name: Build ESP32-C6 Embassy Firmware
 
+# MANUAL ONLY (owner decision). Nothing starts this workflow automatically: there is no `push`, no
+# `pull_request` and no schedule. Start it from the Actions tab: "Run workflow", choose the branch.
+# scripts/validate_contracts.py fails if an automatic trigger is added.
 on:
-  # The 0.8.0 workflow had only `workflow_dispatch`, although its documentation said that every push and
-  # pull request is built and that only artifacts of a push to main may be flashed. Fixed in 0.9.0.
-   workflow_dispatch:
+  workflow_dispatch:
     inputs:
       generate_lock:
-        description: "Resolve the dependencies and upload a new Cargo.lock as an artifact (needed once: the package ships without one)"
+        description: "Only resolve the dependencies and upload a new Cargo.lock as an artifact (needed once: the package ships without one). Skips every other job."
         type: boolean
         required: false
         default: false
@@ -31,6 +32,7 @@ env:
 jobs:
   contracts:
     name: Contracts, traceability and consistency
+    if: ${{ !inputs.generate_lock }}
     # ubuntu-24.04 is pinned on purpose: ubuntu-latest moved to 26.04 in September 2026.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -56,7 +58,7 @@ jobs:
 
   lockfile:
     name: Resolve dependencies (manual, once)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.generate_lock }}
+    if: ${{ inputs.generate_lock }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -84,6 +86,7 @@ jobs:
 
   host-tests:
     name: Host unit tests (tests/ directory)
+    if: ${{ !inputs.generate_lock }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -133,6 +136,7 @@ jobs:
 
   audit:
     name: Dependency audit (RustSec)
+    if: ${{ !inputs.generate_lock }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -169,6 +173,7 @@ jobs:
   firmware:
     name: Build ESP32-C6 firmware
     needs: [contracts, host-tests]
+    if: ${{ !inputs.generate_lock }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -235,7 +240,9 @@ jobs:
           cp partitions.csv dist/partitions.csv
           {
             echo "commit:         ${GITHUB_SHA}"
+            echo "ref:            ${GITHUB_REF}"
             echo "event:          ${{ github.event_name }}"
+            echo "run:            ${GITHUB_RUN_ID} (started by ${GITHUB_ACTOR})"
             echo "object format:  $(git rev-parse --show-object-format || echo unknown)"
             echo "toolchain:      $(rustc --version)"
             echo "target:         ${FIRMWARE_TARGET}"
