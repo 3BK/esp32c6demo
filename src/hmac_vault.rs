@@ -31,7 +31,7 @@
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
 use alloc::vec::Vec;
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
+use embedded_storage::nor_flash::NorFlash;
 
 use crate::contract::{KEK_DERIVATION_LABEL, KEK_HANDLE_BYTES, VAULT_IV_BYTES, VAULT_TAG_BYTES};
 use crate::kvstore::crc32;
