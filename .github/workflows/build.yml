@@ -3,10 +3,7 @@ name: Build ESP32-C6 Embassy Firmware
 on:
   # The 0.8.0 workflow had only `workflow_dispatch`, although its documentation said that every push and
   # pull request is built and that only artifacts of a push to main may be flashed. Fixed in 0.9.0.
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
+   workflow_dispatch:
     inputs:
       generate_lock:
         description: "Resolve the dependencies and upload a new Cargo.lock as an artifact (needed once: the package ships without one)"
