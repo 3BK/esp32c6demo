@@ -8,8 +8,8 @@
 //! Replacing the BLE library therefore changes one adapter file, not the rules.
 
 use crate::config::{
-    CommitError, ConfigError, ConfigField, DeviceConfig, PreparedCommit, Provisioning,
-    ProvisioningState, UpdateOutcome, is_commit_command,
+    CommitError, ConfigError, ConfigField, DeviceConfig, Provisioning, ProvisioningState,
+    UpdateOutcome, is_commit_command,
 };
 use crate::contract::{
     ATT_APP_BAD_COMMAND, ATT_APP_PERSIST_FAILED, ATT_INSUFFICIENT_AUTHENTICATION,
@@ -326,7 +326,7 @@ where
 /// enterprise mode it decrypts the uploaded key, and that must happen in slices with a yield to the
 /// Embassy executor between them, or the BLE host, the reset button and the watchdog supervisor are
 /// starved. So the firmware asks for a plan first, and runs a [`WritePlan::Commit`] itself with
-/// [`Provisioning::begin_commit`], [`PreparedCommit::step`] and [`Provisioning::commit_prepared`].
+/// [`Provisioning::begin_commit`], [`crate::config::PreparedCommit::step`] and [`Provisioning::commit_prepared`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WritePlan {
     /// Quick: pass the write to [`handle_write_with_vault`] (staging, `kek-init`, a refusal).
