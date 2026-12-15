@@ -78,7 +78,6 @@ def check(condition: bool, message: str) -> None:
     if not condition:
         errors.append(message)
 
-
 def read(path: str) -> str:
     try:
         return (ROOT / path).read_text(encoding="utf-8")
@@ -86,14 +85,12 @@ def read(path: str) -> str:
         errors.append(f"{path}: cannot read file: {exc}")
         return ""
 
-
 def load_json(path: str) -> dict:
     try:
         return json.loads(read(path))
     except json.JSONDecodeError as exc:
         errors.append(f"{path}: cannot parse JSON: {exc}")
         return {}
-
 
 def walk_strings(node):
     if isinstance(node, str):
@@ -105,7 +102,6 @@ def walk_strings(node):
     elif isinstance(node, list):
         for item in node:
             yield from walk_strings(item)
-
 
 def check_links() -> None:
     """Relative Markdown links and heading anchors must resolve (a renamed heading breaks them silently)."""
@@ -132,7 +128,6 @@ def check_links() -> None:
                 check(False, f"{path.relative_to(ROOT)}: broken link {target}")
             elif fragment and resolved.suffix == ".md":
                 check(fragment in anchors.get(resolved, set()), f"{path.relative_to(ROOT)}: broken anchor {target}")
-
 
 def blank_rust(text: str) -> str:
     """Replace the contents of comments, strings and character literals by spaces (length preserved), so
@@ -171,7 +166,6 @@ def blank_rust(text: str) -> str:
             i += 1
     return "".join(out)
 
-
 def enum_variants(root: Path, name: str, path: str) -> list[str]:
     text = blank_rust((root / path).read_text(encoding="utf-8"))
     found = re.search(rf"pub enum {name}\b[^{{]*\{{", text)
@@ -191,7 +185,6 @@ def enum_variants(root: Path, name: str, path: str) -> list[str]:
             depth -= 1
         level0.append(ch if depth == 0 or ch in "{(})" and depth <= 1 else " ")
     return re.findall(r"(?:^|[,{}])\s*(?:#\[[^\]]*\]\s*)*([A-Z]\w*)\s*(?=[,({}]|$)", "".join(level0).replace("\n", " "))
-
 
 def match_arms(text: str, open_brace: int) -> tuple[list[str], int]:
     """The patterns of the arms of the match whose body opens at `open_brace`, and where it ends."""
@@ -234,7 +227,6 @@ def match_arms(text: str, open_brace: int) -> tuple[list[str], int]:
             if i < n and text[i] == ",":
                 i += 1
     return patterns, i
-
 
 def exhaustiveness_errors(root: Path) -> list[str]:
     """A `match` whose arms all name variants of one of our enums must cover every variant or end with a
@@ -287,11 +279,9 @@ def exhaustiveness_errors(root: Path) -> list[str]:
                 problems.append(f"{path.relative_to(root).as_posix()}:{line}: match on {enum} does not cover {missing} and has no catch-all arm (E0004)")
     return problems
 
-
 def check_exhaustive_matches() -> None:
     for problem in exhaustiveness_errors(ROOT):
         errors.append(problem)
-
 
 def public_items(path: Path) -> set[str]:
     text = blank_rust(path.read_text(encoding="utf-8"))
@@ -301,7 +291,6 @@ def public_items(path: Path) -> set[str]:
     for reexport in re.findall(r"^\s*pub use [^;]*?(?:::\{([^}]*)\}|::(\w+));", text, re.M):
         names |= {n.strip().split(" as ")[-1] for n in (reexport[0] or reexport[1]).split(",") if n.strip()}
     return names
-
 
 def expand_use(tree: str) -> list[list[str]]:
     """`a::{b, c::{d, e}}` -> [[a, b], [a, c, d], [a, c, e]] (an `as` rename keeps the original name)."""
@@ -327,7 +316,6 @@ def expand_use(tree: str) -> list[list[str]]:
         if piece.strip():
             out += [[part.strip() for part in prefix] + sub for sub in expand_use(piece)]
     return out
-
 
 def import_errors(root: Path) -> list[str]:
     """Every name imported from the library crate (`esp32c6_embassy_demo::m::X`, `crate::m::X`) or from
@@ -367,11 +355,9 @@ def import_errors(root: Path) -> list[str]:
                         problems.append(f"{path.relative_to(root).as_posix()}: `{'::'.join(parts)}` is not a pub item of the test helpers")
     return problems
 
-
 def check_rust_imports() -> None:
     for problem in import_errors(ROOT):
         errors.append(problem)
-
 
 def rust_constants_v2(path: str) -> tuple[dict[str, str], dict[str, int]]:
     """String and integer constants of src/contract.rs. Integers may be decimal or hex (with `_`) and may be
@@ -381,13 +367,11 @@ def rust_constants_v2(path: str) -> tuple[dict[str, str], dict[str, int]]:
     numbers: dict[str, int] = {}
     for name, expr in re.findall(r"pub const (\w+): (?:usize|u32|u64|u8|u16) = ([^;]+);", text):
         expr = re.sub(r"\bas\s+\w+", "", expr)
-
         def sub(match: re.Match) -> str:
             token = match.group(0)
             if token in numbers:
                 return str(numbers[token])
             return token
-
         expr2 = re.sub(r"\b[A-Z][A-Z0-9_]*\b", sub, expr).replace("_", "")
         if re.fullmatch(r"[0-9a-fA-Fx+\-* ()]+", expr2):
             try:
@@ -588,6 +572,10 @@ def check_cargo_and_toolchain() -> None:
 # (`on:` / `  push:`), an inline list (`on: [push, pull_request]`), or a quoted key (`"on":`).
 # It runs from the `on` line up to the next top-level key.
 WORKFLOW_ON_BLOCK = re.compile(r"""(?ms)^["']?on["']?[ \t]*:[ \t]*(.*?)(?=^\S|\Z)""")
+# DECISION (owner): the build is MANUAL. It runs only when someone starts it (`workflow_dispatch`).
+# Nothing may start it automatically, so none of these triggers may appear in the `on:` block.
+AUTOMATIC_TRIGGERS = ("push", "pull_request", "pull_request_target", "schedule", "workflow_run",
+                      "release", "create", "delete", "repository_dispatch", "workflow_call")
 
 
 def workflow_triggers(text: str) -> set[str]:
@@ -595,10 +583,11 @@ def workflow_triggers(text: str) -> set[str]:
     match = WORKFLOW_ON_BLOCK.search(text)
     block = match.group(0) if match else ""
     found = set()
-    for trigger in ("push", "pull_request", "workflow_dispatch"):
+    for trigger in ("workflow_dispatch", *AUTOMATIC_TRIGGERS):
         as_mapping = re.search(rf"(?m)^[ \t]+{trigger}[ \t]*:", block) is not None
         in_list = re.search(rf"\[[^\]]*\b{trigger}\b[^\]]*\]", block) is not None
-        if as_mapping or in_list:
+        single = re.fullmatch(rf"[ \t]*{trigger}[ \t]*", match.group(1).strip()) is not None if match else False
+        if as_mapping or in_list or single:
             found.add(trigger)
     return found
 
@@ -606,9 +595,12 @@ def workflow_triggers(text: str) -> set[str]:
 def check_workflow() -> None:
     text = "\n".join(l for l in read(".github/workflows/build.yml").splitlines() if not l.lstrip().startswith("#"))
     triggers = workflow_triggers(text)
-    for trigger in ("push", "pull_request", "workflow_dispatch"):
-        check(trigger in triggers,
-              f"build.yml: trigger '{trigger}' is missing from the `on:` block (0.8.0 had only workflow_dispatch)")
+    check("workflow_dispatch" in triggers,
+          "build.yml: the `on:` block must define workflow_dispatch (the build is started by hand)")
+    for trigger in AUTOMATIC_TRIGGERS:
+        check(trigger not in triggers,
+              f"build.yml: trigger '{trigger}' starts the build automatically; the build is manual only "
+              "(workflow_dispatch). Remove it from the `on:` block")
     check(re.search(r"^permissions:[ \t]*\n[ \t]+contents:[ \t]*read\b", text, re.M) is not None,
           "build.yml: permissions must be contents: read")
     check("ubuntu-latest" not in text and text.count("runs-on: ubuntu-24.04") >= 4, "build.yml: pin ubuntu-24.04")
@@ -785,7 +777,6 @@ def check_traceability() -> None:
     check(not (ids_used - ids_defined),
           f"requirement IDs used in source but not defined in the matrix: {sorted(ids_used - ids_defined)}")
 
-
 def check_cross_references() -> None:
     """Every HAT-n, R-n/Rn and REQ-... mentioned in a document must be defined where it belongs."""
     ops = read("docs/OPERATIONS.md")
@@ -805,7 +796,6 @@ def check_cross_references() -> None:
             for req in sorted(set(re.findall(r"\bREQ-[A-Z]+-\d+\b", text))):
                 check(req in reqs, f"{path}: {req} is not defined in the requirements matrix")
 
-
 def check_stpa() -> None:
     """REQ-STPA-001: the STPA tables must be complete and consistent."""
     doc = read("docs/STPA-ANALYSIS.md")
@@ -819,6 +809,7 @@ def check_stpa() -> None:
     check(len(constraint_rows) >= len(hazard_rows), "STPA: fewer system-level constraints than hazards")
     check(len(uca_rows) >= 74, f"STPA: expected at least 74 unsafe control actions, found {len(uca_rows)}")
     check(len(scenario_rows) >= 22, f"STPA: expected at least 22 loss scenarios, found {len(scenario_rows)}")
+
     for hazard, row in hazard_rows.items():
         mentioned = set(re.findall(r"L-\d+", row))
         check(bool(mentioned) and mentioned <= losses, f"STPA: {hazard} must name existing losses, names {sorted(mentioned)}")
@@ -829,6 +820,7 @@ def check_stpa() -> None:
         covered_by_constraints |= mentioned
     check(set(hazard_rows) <= covered_by_constraints,
           f"STPA: hazards without a constraint: {sorted(set(hazard_rows) - covered_by_constraints)}")
+
     addressed: set[str] = set()
     for uca, row in uca_rows.items():
         cells = [c.strip() for c in row.strip().strip("|").split("|")]
@@ -852,7 +844,6 @@ def check_stpa() -> None:
         check(bool(named) and named <= set(uca_rows), f"STPA: {scenario} must name existing unsafe control actions")
     check("not been reviewed" in doc.lower() or "nobody yet" in doc.lower(),
           "STPA: the status section must state that the analysis has not been reviewed")
-
 
 def main() -> int:
     ble = load_json("contracts/ble-provisioning-contract.json")
