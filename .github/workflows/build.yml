@@ -76,6 +76,8 @@ jobs:
         run: |
           cargo generate-lockfile
           cargo tree -d --target all || true
+          echo "--- duplicates in the firmware build (embassy-executor and bt-hci must not appear):"
+          cargo tree -d --target "$FIRMWARE_TARGET" -e normal || true
 
       - name: Upload Cargo.lock
         uses: actions/upload-artifact@v7
@@ -166,9 +168,31 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
 
-      # --file is passed explicitly so cargo-audit never generates a lockfile.
+      # Informational: where the crates RustSec has flagged come from, for the firmware target and for every
+      # target. A dependency path for the firmware target means the crate is in the device.
+      - name: Where the flagged crates come from (informational)
+        continue-on-error: true
+        run: |
+          for crate in crypto-bigint heapless chrono paste unsafe-libyaml; do
+            echo "::group::cargo tree -i $crate (firmware build, $FIRMWARE_TARGET)"
+            cargo tree --locked --target "$FIRMWARE_TARGET" -e normal -i "$crate" || echo "not in the firmware build"
+            echo "::endgroup::"
+          done
+
+      # RUSTSEC-2026-0387 (crypto-bigint 0.5.5, timing variability; fixed in >= 0.7.6) is an ACCEPTED, time-boxed
+      # exception, risk R48 in docs/SECURITY-AND-COMPLIANCE.md. It is in the firmware: trouble-host -> p256 0.13 ->
+      # elliptic-curve 0.13, the P-256 key agreement of BLE pairing, and no trouble-host release uses a fixed
+      # version. The step fails after the date below so the decision is made again. Warnings (unmaintained,
+      # unsound) are printed and do not fail the job. --file stops cargo-audit from generating a lockfile.
       - name: Audit Cargo.lock
-        run: cargo-audit audit --file Cargo.lock
+        env:
+          EXCEPTION_EXPIRES: "2027-03-31"
+        run: |
+          if [[ "$(date -u +%F)" > "$EXCEPTION_EXPIRES" ]]; then
+            echo "::error::The exception for RUSTSEC-2026-0387 expired on $EXCEPTION_EXPIRES (R48): re-assess it, then change the date or remove the --ignore"
+            exit 1
+          fi
+          cargo-audit audit --file Cargo.lock --ignore RUSTSEC-2026-0387
 
   firmware:
     name: Build ESP32-C6 firmware
