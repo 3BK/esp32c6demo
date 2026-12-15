@@ -2,6 +2,178 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.9.0] - 2026-12-14
+
+**The runtime is replaced: `esp-hal`, `esp-rtos` and the Embassy executor, with no FreeRTOS and no ESP-IDF.** The ESP-IDF
+firmware of 0.8.0 (FreeRTOS, NimBLE, NVS, the ESP-TEE vault) is gone. Every rule stayed in the host-tested library;
+the firmware files are new wiring. **Breaking:** a different firmware, a different partition table (`partitions.csv`)
+and a different store, so **a committed 0.8.x configuration is not carried over**: provision every device again, after
+`espflash erase-flash`. The enterprise modes now need the **eFuse HMAC key**, burned once per board in a manufacturing
+step (irreversible). BLE contract 5.0.0 -> 5.1.0 (the wire format is unchanged; new `scheduling` and `storage` blocks
+and rewording) and telemetry contract 1.3.0 -> 1.4.0 (a clock requirement). The package is renamed
+`esp32c6-embassy-demo`. Findings F-110 to F-127 in [docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md).
+
+**Nothing in `src/fw/` has been compiled or run, there is no `Cargo.lock`, and the TLS date check is not enabled
+(R44)**; see "Not verified" below.
+
+#### Added
+- **The Embassy firmware** (`src/main.rs`, `src/fw/`): tasks for control, BLE (`trouble-host`), Wi-Fi and the network
+  (`esp-radio`, `embassy-net`), telemetry (SNTP and HTTPS over `mbedtls-rs`), the button and indicator, and a
+  supervisor; flash access over `embedded-storage`; the hardware vault. Each file states which API names were seen in
+  the `esp-hal` examples and which were not.
+- **A resumable commit** (REQ-EMB-001 to -003): the key decryption runs in slices of `PBKDF2_SLICE_ITERATIONS` with a
+  yield between them; `Provisioning::begin_commit`, `commit_prepared`, `PreparedCommit` (a generation counter refuses a
+  commit whose staging moved); `gatt::plan_write`, `WritePlan`, `commit_outcome`; `pbes2::Pbkdf2Block` and
+  `vault::KeyDecryption`.
+- **Task liveness** (`src/watchdog.rs`, REQ-EMB-004): every task reports; the supervisor feeds the 8 s hardware
+  watchdog only while all have reported within 5 s.
+- **A wall clock** (`src/clock.rs`, REQ-EMB-005): SNTP packet logic, a clock over the monotonic timer, no TLS before it
+  is set.
+- **The configuration store** (`src/kvstore.rs`, REQ-STORE-001 to -004): two flash slots, CRC-32, the valid marker
+  written last, read-back, power-loss safe; replaces NVS.
+- **The eFuse-rooted vault** (`src/hmac_vault.rs`, `src/fw/vault_hw.rs`, REQ-VAULT-007): the KEK is
+  `HMAC-SHA-256(eFuse key, "E6KV-KEK-v1" || handle)`, the handle is 256 random bits in a flash sector of its own,
+  written only once the KEK has encrypted; AES-256-GCM through the RustCrypto `aes-gcm` crate.
+- `telemetry::split_https_url` (REQ-TEL-003); `partitions.csv`; `certs/collector-ca.pem` (a **placeholder** that refuses
+  every TLS session); `scripts/vault_reference.py`.
+- 74 new unit tests (342 in total, was 268): `tests/commit_stages.rs`, `config_store.rs`, `gatt_plan.rs`,
+  `hmac_vault_flow.rs`, `liveness_and_clock.rs`, `pbkdf2_stepper.rs`, `telemetry_url.rs`, and a RAM NOR flash with
+  power-loss injection at every operation (`tests/common/flash.rs`).
+- Requirements REQ-EMB-001 to -006, REQ-STORE-001 to -004, REQ-TEL-003, REQ-VAULT-007; risks R41 to R47; CNSA gap
+  G12; hardware tests HAT-35 to HAT-39 and a new HAT-19 (MTU and chunking), HAT-25 to HAT-34 rewritten; STPA: hazard
+  H-10, constraint SC-10, controller C6, 18 more unsafe control actions (92) and loss scenarios LS-23 to LS-30 (30).
+- CI: builds on push to `main` and on pull requests (0.8.0 had only a manual trigger, F-110), a lock-file job, a
+  forbidden-dependency check (no ESP-IDF, FreeRTOS or NimBLE crate in the firmware graph).
+
+#### Changed
+- Key-store levels: `none` < `hw-sealed` < `hardware-resident` (`tee-sealed` of 0.8.0 renamed); the default build
+  requires `hw-sealed`; the level is measured by a vault probe at boot and fails closed.
+- The advertisement carries the UUID and the scan response the name; a new passkey is generated for every pairing
+  attempt; there are no bonds.
+- The telemetry POST has a 30 s overall timeout and reads the status line only (a redirect is a failure).
+- The target is `riscv32imac-unknown-none-elf` (Tier 2): no `build-std`, no `RUSTC_BOOTSTRAP`, no nightly, no C toolchain.
+- The personality reset destroys the KEK by erasing its handle, then the store, and asks the Wi-Fi task to leave the
+  access point before the chip restarts.
+- All documents rewritten for the new runtime; the stale-documentation check of the validator covers the whole set.
+
+#### Removed
+- ESP-IDF, FreeRTOS, the `esp-idf-*` crates, `esp32-nimble`, the raw NimBLE adapter and the `ble-idf` feature,
+  the `tee` feature, `components/kek_vault`, `sdkconfig.defaults` and `sdkconfig.defaults.tee`, `build.rs` and `embuild`,
+  the 0.8.0 `Cargo.lock`, NVS, BLE bond storage, the `RUSTC_BOOTSTRAP` exception.
+
+#### Fixed
+- F-110 to F-116 (documentation that did not match the code, the workflow trigger that had regressed, the traceability
+  matrix, stale statements, a false positive in the validator).
+
+#### Not verified
+Nothing was compiled or run, and no hardware was used. **`src/fw/` has never been type-checked** and the dependency set has
+never been resolved (R46); the `esp-hal` HMAC calls (R39), the `esp-radio` enterprise configuration (R45) and the
+`trouble-host` calls were written from examples or from memory; the TLS wall-clock hook is not installed (R44); the slice
+time, the flash stalls and the heap sizes are unmeasured (R38, R42, HAT-35). What did run: the validator script
+(`validate_contracts.py`), the Python references for PBES2 and the vault, and a syntax parse of every `.rs` file.
+
+## [0.8.0] - 2026-12-11
+
+The enterprise private key is sealed under a **TEE-held key-encryption key**, and the errors found when the 0.7.0
+package was checked are fixed. **Breaking:** BLE contract 4.1.0 -> 5.0.0 (a new `enterprise_kek` characteristic that
+enterprise clients must use first, ATT errors 157 to 159, the NVS keys of the key and its passphrase replaced by one
+sealed record). Devices committed in an enterprise mode by 0.6.x or 0.7.x have no sealed record and are faulted: they need
+a personality reset. Personal-mode devices are unaffected. Findings F-100 to F-109 in
+[docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md); the design is in [docs/KEY-PROTECTION.md](docs/KEY-PROTECTION.md).
+
+#### Added
+- **The vault** (`src/vault.rs`): `kek-init` makes the TEE draw a 256-bit AES key from its hardware RNG and keep it; at the
+  commit the device decrypts the uploaded PKCS#8 key with its passphrase, converts it to DER, has the TEE encrypt the DER with
+  **AES-256-GCM** under the KEK and a fresh 96-bit IV, once, and stores only the record (`E6KV | version | suite | IV |
+  length | ciphertext | tag`); at every boot the TEE opens it. The KEK has no getter, encrypts exactly once, lives for one BLE
+  connection and is destroyed by a failed commit, by a stale-KEK check and by the personality reset. There is no software
+  fallback and no RSA.
+- **Software PBES2** (`src/pbes2.rs`): SHA-384/512, HMAC, PBKDF2 and the AES-256 inverse cipher in safe Rust, no new
+  dependency; `tests/pbes2_kat.rs` checks it against OpenSSL, `hashlib` and `cryptography` known answers.
+- The commit **detects a wrong passphrase** (ATT 154), refuses a key that is not EC P-384 (152), refuses more than 20000 PBKDF2
+  iterations (153) and refuses a key whose embedded public point is not the leaf certificate's (159). OpenSSL 3 writes no
+  public point, so for those keys only `scripts/check_enterprise_credentials.py` matches key and certificate (R27).
+- The TEE backend, **unverified**: `src/tee.rs`, `components/kek_vault` (a C shim), `sdkconfig.defaults.tee`, Cargo feature `tee`.
+- `SecretBytes`, `scrub_slice`, `SecretBuf::from_bytes`; `Provisioning::init_kek`, `discard_kek`, `verify_vault`,
+  `commit_with_vault`; `gatt::handle_write_with_vault`; `ConfigField::Kek` (`kek` in the status); `der::parse_encrypted_pkcs8`,
+  `parse_pkcs8_ec_key`, `CertSummary::public_point`.
+- Requirements REQ-VAULT-001 to REQ-VAULT-006, REQ-KEY-001 to -003 revised; hardware tests HAT-30 to HAT-34 (the TEE
+  spike) and HAT-25 to HAT-29 revised; risks R37 to R40, threats T25 to T28; STPA: more unsafe control actions and loss scenarios.
+- **Static checks in `scripts/validate_contracts.py`** that stand in for a compiler where there is none: every `match` on a
+  project enum covers every variant or has a catch-all; every `use` of a library or test-helper item names a `pub` item;
+  documents may not describe a state the code no longer has (stale contract version, removed features, renamed functions).
+- 54 new unit tests (268 in total, was 214): `tests/vault_flow.rs` (28), `tests/pbes2_kat.rs` (11), and new cases in the
+  enterprise provisioning, key-store, profile, credential, secret and contract tests.
+
+#### Changed
+- The committed configuration holds **no** secret for an enterprise mode: `EnterpriseCredentials` is the identity, the chain
+  and the sealed record. The key passphrase is used once and never stored; `release_secrets` now concerns only the personal
+  passphrase.
+- Key-store levels: `none`, `tee-sealed`, `hardware-resident` (was `encrypted-at-rest` in the middle). The default build
+  requires `tee-sealed`; `insecure-lab` requires `none` but the vault must still work. The level is measured by a vault
+  probe at boot (was Kconfig symbols).
+- `kek-init` is refused (ATT 156) on a device below the required level; the status lists `kek` among the missing fields
+  of an enterprise mode until it has run.
+- The supplicant receives the key as plain PKCS#8 DER with a null password (HAT-32).
+- `firmware::factory_reset` destroys the KEK first, then erases NVS; the main loop opens the sealed key for every Wi-Fi
+  session start and scrubs the opened copy.
+- `Provisioning::prepare_commit` returns `Result<(), ConfigError>`: it validates without touching the vault.
+- Cargo.toml/Cargo.lock root version 0.8.0; the validator, workflow, PR template and all documents follow.
+
+#### Removed
+- The Cargo feature `allow-software-key`, the level `encrypted-at-rest`, `sdkconfig.defaults.secure` (NVS encryption and
+  Secure Boot overlay), the NVS keys `ent_key` and `ent_kpass` (a commit deletes them if they exist), the key and passphrase
+  fields of `EnterpriseCredentials`, the key-store Kconfig cfg-flag measurement.
+
+#### Fixed (errors found in the 0.7.0 package)
+- `tests/provisioning_lifecycle.rs` had a `match field` over eight `ConfigField` variants with four arms and no catch-all:
+  compile error E0004, present since 0.6.0, so that test file could not build (F-100).
+- README and OPERATIONS stated BLE contract 4.0.0 while the contract had been 4.1.0 since 0.7.0 (F-102).
+- Stale statements: ARCHITECTURE named `BleContext::connected` / `disconnected` and `firmware::start_wifi`, which 0.7.0
+  replaced; SECURITY-AND-COMPLIANCE said GPIO4 drives the indicator (GPIO10 since 0.5.0) (F-103).
+
+#### Not verified
+Nothing was compiled or run, and no hardware was used. Beyond the earlier list: **the whole TEE backend** (the shim's calls into
+`esp_tee_sec_storage_*` were written without the header; IV handling, key deletion and the RNG source are unconfirmed; nothing
+shows that `esp-idf-sys` builds ESP-TEE), that the supplicant accepts a DER key with a null password, the time of the software
+PBKDF2 on the C6 and its effect on the BLE connection, and that the pure-Rust PBES2 compiles (its algorithm was checked with a
+Python twin against OpenSSL) (R37 to R40, HAT-30 to HAT-34).
+
+## [0.7.0] - 2026-12-11
+
+RAII throughout, and a key-store policy for the enterprise private key. **Behaviour change:** in the default build the
+enterprise modes are **refused** on the ESP32-C6 (ATT error 156 at the first enterprise write), because the requested
+hardware-resident key store does not exist for a P-384 key on this chip and the Wi-Fi supplicant could not use it anyway
+([docs/KEY-PROTECTION.md](docs/KEY-PROTECTION.md)). BLE contract 4.0.0 -> 4.1.0 (additive). Devices committed in an
+enterprise mode by 0.6.x are faulted until the key-store level is decided and the device gets a personality reset.
+Findings F-89 to F-99 in [docs/REVIEW-FINDINGS.md](docs/REVIEW-FINDINGS.md).
+
+### Added
+- `src/keystore.rs`: protection levels (`none`, `encrypted-at-rest`, `hardware-resident`), the level each build requires, the gate; `platform::EspKeyStore` measures the device (never reports `hardware-resident`; fails closed).
+- Cargo feature `allow-software-key` (requires only `encrypted-at-rest`); `insecure-lab` now also requires nothing. Default requires `hardware-resident`.
+- `src/secret.rs`: `SecretString`, `SecretBuf`, `ScrubOnDrop`, `scrub_bytes`. `src/txn.rs`: `Transaction` and `KeyValueStore`. `pem::normalize_pem_secret`.
+- RAII owners: `ConnectionScope`, `WifiSession`, `SupplicantCredentials`, `OutputPin`, `InputPin`; `Provisioning::release_secrets`, `with_key_protection`.
+- `docs/KEY-PROTECTION.md` (verdict, evidence, options, hardening, personality reset, eFuse budget), an RAII section in `docs/ARCHITECTURE.md`, `sdkconfig.defaults.secure` (opt-in overlay, no default eFuse block).
+- BLE contract: `keyStore` block, ATT error 156, `provisioning.personality`.
+- Requirements REQ-KEY-001 to -003, REQ-RAII-001 to -006, REQ-BLD-009; hardware tests HAT-25 to HAT-29; risks R32 to R36; threats T21 to T24; STPA: 8 more unsafe control actions and 4 more loss scenarios.
+- 51 new unit tests (214 in total, was 163): `tests/secret_raii.rs` (16), `tests/txn_rollback.rs` (10), `tests/keystore_policy.rs` (18), release tests (5), plus updates. CI runs the host tests under the default build, `allow-software-key` and `insecure-lab`.
+
+### Changed
+- Secrets are `SecretString`s (never reallocate, scrubbed whole buffer, redacted `Debug`, constant-time equality); `DeviceConfig.password` and `EnterpriseCredentials.key_pem` / `key_passphrase` changed type.
+- A commit is a `Transaction`: whatever it wrote is removed on any failure, including a panic (previously only the marker was removed).
+- The supplicant credentials are owned by `SupplicantCredentials` inside `WifiSession` (stop, clear, scrub, release); the leaked buffers and the two global once-flags are gone.
+- The main loop no longer clones the configuration every 500 ms; the shared state releases its copy of the secrets once the Wi-Fi session has its own.
+- A BLE connection is a `ConnectionScope`; a host reset or a replaced connection now discards staged values.
+- "Personality reset" is the name for the physical factory reset (wording in the log, contract and documents).
+- `der::KeyProtection` renamed `der::Pkcs8Protection`. R28 corrected (the supplicant's time check may be on by default). `docs/ENTERPRISE-WIFI.md` opens with the availability warning.
+- `Cargo.toml`/`Cargo.lock` root version 0.7.0; the validator checks the key-store contract, RAII hygiene, the feature wiring and the new documents.
+
+### Removed
+- The hand-written `scrub` function and the `Drop` impls that called it; `platform::enterprise_configure`, `enterprise_enable` and their globals; `BleContext::connected` / `disconnected`.
+
+### Not verified
+Nothing was compiled or run on hardware. Beyond the earlier list: the key-store Kconfig symbol names, that `nvs_flash_init` initialises encrypted NVS under `CONFIG_NVS_ENCRYPTION`, the behaviour of the supplicant's `clear` calls, and `EspNvs::set_raw` / `remove` signatures (R31, R34).
+
 ## [0.6.0] - 2026-12-11
 
 Enterprise Wi-Fi and the host-build fix. **Breaking:** BLE contract 3.0.0 -> 4.0.0 (four new characteristics, two new

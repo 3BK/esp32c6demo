@@ -4,7 +4,10 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.6.x | yes |
+| 0.9.x | yes (not yet built or run on hardware: see docs/BUILD-AND-TEST.md) |
+| 0.8.x | no (superseded by 0.9.0: the ESP-IDF / FreeRTOS runtime, NVS and ESP-TEE vault were replaced; a 0.8.x device must be provisioned again) |
+| 0.7.x | no (superseded by 0.8.0: the enterprise key and its passphrase were stored together; a wrong passphrase was not detected; the host test build was broken by a non-exhaustive match) |
+| 0.6.x | no (superseded by 0.7.0: stored the enterprise private key and its passphrase in plaintext NVS without a key-store check; a failed commit left them in flash) |
 | 0.5.x | no (superseded by 0.6.0: the host build failed with E0433 on `embuild::espidf`; no enterprise Wi-Fi) |
 | 0.4.x | no (superseded by 0.5.0: no pairing lock-out, bonds persisted, staged values survived reconnects) |
 | 0.3.x | no (configuration was changeable after first use) |

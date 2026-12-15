@@ -1,21 +1,27 @@
 [package]
-name = "esp32c6-freertos-demo"
-version = "0.6.0"
+name = "esp32c6-embassy-demo"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 resolver = "3"
-description = "ESP32-C6 FreeRTOS demo: write-once BLE Wi-Fi provisioning (WPA3/WPA2 personal or enterprise EAP-TLS with P-384 credentials) and HTTPS telemetry"
+description = "ESP32-C6 Embassy demo (no FreeRTOS, no ESP-IDF): write-once BLE Wi-Fi provisioning (WPA3/WPA2 personal, or enterprise EAP-TLS with a P-384 key sealed under an eFuse-rooted key-encryption key) and HTTPS telemetry"
 publish = false
+
+[lib]
+name = "esp32c6_embassy_demo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "esp32c6-embassy-demo"
+path = "src/main.rs"
 
 [features]
 default = []
-# LAB ONLY: also permits open Wi-Fi networks and plain-HTTP telemetry URLs.
-# Never enable for release builds (CI builds default features only).
+
+## LAB ONLY: also permits open Wi-Fi networks and plain-HTTP telemetry URLs, and lowers the required
+## key-store level to "none" (the vault itself must still work: there is no software fallback). Never
+## enable for release builds (CI builds default features only).
 insecure-lab = []
-# EXPERIMENTAL: use ESP-IDF's NimBLE host directly (src/ble_idf.rs) instead of the esp32-nimble
-# crate (src/ble_wrapper.rs, the default). Needs no BLE crate, so it is not tied to the
-# esp-idf-svc line esp32-nimble requires. Not compiled or run by its author; see docs/BLE-LAYER.md.
-ble-idf = []
 
 [lints.rust]
 unsafe_code = "deny"
@@ -26,28 +32,52 @@ expect_used = "deny"
 
 [profile.release]
 opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = true      # symbols stay in the ELF; espflash strips them from the image
+panic = "abort"
 
 [profile.dev]
-debug = true
-opt-level = "z"
+opt-level = "s"   # esp-hal and the radio drivers do not work at opt-level 0
 
-# ESP-IDF crates only build for the ESP-IDF target. Keeping them target-specific
-# lets `cargo test` / `cargo clippy` run for the library on a normal host.
-#
-# VERSION PIN (checked 2026-12-11): esp32-nimble 0.13.0, the latest release, depends on
-# `esp-idf-svc ^0.53.0`. Cargo cannot link two esp-idf-sys versions into one build, so
-# esp-idf-svc 0.54.x (esp-idf-sys 0.39, esp-idf-hal 0.48) cannot be used until esp32-nimble
-# moves to it. This is the newest set that resolves. See docs/BUILD-AND-TEST.md.
-[target.'cfg(target_os = "espidf")'.dependencies]
-anyhow = "1"
-embedded-svc = "0.29"
-esp-idf-svc = "0.53"
-esp32-nimble = "0.13"
-log = "0.4"
+## ---------------------------------------------------------------------------------------------
+## DEPENDENCIES: READ THIS FIRST
+##
+## Nothing below was resolved against crates.io: the environment that produced this package had no
+## network and no Rust toolchain, so there is NO Cargo.lock (the 0.8.0 one described ESP-IDF crates
+## and cannot be reused). Version requirements marked "UNVERIFIED" are placeholders ("*") for
+## crates whose current version I could not confirm; the others come from the esp-hal repository's own
+## examples as read on 2026-12-14 or from its release notes. First build on a machine with network
+## access:
+##     cargo update            # resolves everything and writes Cargo.lock
+##     cargo tree -d           # look for two versions of esp-hal, embassy-executor, embassy-net
+##     cargo audit
+## Commit Cargo.lock; CI builds with --locked and fails without it (docs/BUILD-AND-TEST.md).
+## ---------------------------------------------------------------------------------------------
 
-# The build script is compiled for the HOST even when it does nothing there, so the `espidf`
-# feature (which gates `embuild::espidf`) must be enabled explicitly. On the ESP-IDF target the
-# feature is also turned on by esp-idf-sys, which hides the problem; a host `cargo test` does not
-# have esp-idf-sys in the graph and fails with E0433 "cannot find `espidf` in `embuild`".
-[build-dependencies]
-embuild = { version = "0.33", features = ["espidf"] }
+## Library (host tests and firmware). Both are `no_std`.
+[dependencies]
+embedded-storage = "0.3"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }   # UNVERIFIED line (0.10 is the one the code is written against)
+
+## Firmware only: bare metal, RISC-V, no ESP-IDF.
+[target.'cfg(target_os = "none")'.dependencies]
+esp-hal = { version = "1.3", features = ["esp32c6", "unstable"] }              # 1.3: esp-radio 1.0.0-rc.0 requires it
+esp-radio = { version = "1.0.0-rc.0", features = ["esp32c6", "wifi", "ble", "unstable"] }
+esp-rtos = { version = "*", features = ["esp32c6", "embassy", "esp-radio"] }   # UNVERIFIED version
+esp-alloc = "*"                                                                # UNVERIFIED version
+esp-println = { version = "*", features = ["esp32c6", "log-04"] }              # UNVERIFIED version
+esp-storage = { version = "*", features = ["esp32c6"] }                        # UNVERIFIED version
+esp-bootloader-esp-idf = { version = "*", features = ["esp32c6"] }             # UNVERIFIED version
+embassy-executor = "0.9.0"                                                      # esp-hal example
+embassy-net = { version = "0.8.0", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
+embassy-time = "0.5.0"                                                          # esp-hal example
+embassy-sync = "*"                                                              # UNVERIFIED version
+embassy-futures = "*"                                                           # UNVERIFIED version
+trouble-host = { version = "*", features = ["gatt", "peripheral", "security"] } # UNVERIFIED version and feature names
+mbedtls-rs = "*"                                                                # UNVERIFIED version (esp-rs/mbedtls-rs)
+heapless = "*"                                                                  # UNVERIFIED version
+static_cell = "2.1.0"                                                           # esp-hal example
+critical-section = "*"                                                          # UNVERIFIED version
+nb = "1"
+log = "0.4.17"                                                                  # esp-hal example

@@ -1,10 +1,11 @@
-# Latest stable Rust at the time of writing (released 2026-11-27).
-# Keep in sync with RUST_TOOLCHAIN in .github/workflows/build.yml
-# (scripts/validate_contracts.py fails CI if they differ).
-#
-# `rust-src` is required because the *-esp-espidf targets are Tier 3: the standard
-# library is built from source (-Zbuild-std). See docs/BUILD-AND-TEST.md.
+## Latest stable Rust at the time of writing (released 2026-11-27). esp-radio 1.0.0-rc.0 asks for
+## Rust 1.100.0 or newer. The firmware target is Tier 2, so no nightly, no rust-src and no
+## RUSTC_BOOTSTRAP are needed.
+## Keep in sync with RUST_TOOLCHAIN in .github/workflows/build.yml
+## (scripts/validate_contracts.py fails CI if they differ).
+
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"
-components = ["rust-src", "rustfmt", "clippy"]
+components = ["rustfmt", "clippy"]
+targets = ["riscv32imac-unknown-none-elf"]

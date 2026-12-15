@@ -1,0 +1,10 @@
+# Partition table for the ESP32-C6-DevKitC-1-N8 (8 MB flash), read by the ESP-IDF second-stage
+# bootloader that espflash writes, and by src/fw/storage.rs to find the two data partitions.
+# Name,     Type, SubType, Offset,   Size,     Flags
+factory,    app,  factory, 0x10000,  0x1F0000,
+app_cfg,    data, 0x40,    0x200000, 0x4000,
+kek_slot,   data, 0x41,    0x204000, 0x1000,
+# app_cfg holds the two configuration slots (contract STORE_REGION_BYTES = 16384); kek_slot is one erase
+# sector holding the 32-byte handle of the committed key-encryption key. Both sizes are checked at boot.
+# With flash encryption enabled the data partitions are encrypted with the rest (esp-storage needs the
+# encrypted-write variants; docs/KEY-PROTECTION.md).
