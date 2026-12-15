@@ -1,25 +1,21 @@
 #!/usr/bin/env python3
 """Pre-flight check of the enterprise (EAP-TLS) credentials, to run BEFORE the one-time BLE upload.
 
-The device is write-once: after the commit, a wrong passphrase or a key that does not belong to
-the certificate can only be fixed with a factory reset. The firmware cannot detect either (it does
-not decrypt the key). This script can, and it also applies, rule for rule, the checks the firmware
-makes (`src/enterprise.rs`, `src/pem.rs`, `src/der.rs`), so "PASS" here means the device will
-accept the upload.
-
-    export KEY_PASSPHRASE='...'        # or you will be prompted; never pass it on the command line
-    python3 scripts/check_enterprise_credentials.py --chain chain.pem --key key.p8.pem \\
-        --identity device-0001@example.test [--chunk-size 200]
+The device is write-once: after the commit, a wrong value can only be fixed with a personality reset.
+Since 0.8.0 the device decrypts the key at the commit, so it now refuses a wrong passphrase itself, and
+it matches the key to the leaf certificate when the key carries its public point. It still cannot do the
+second check for a key WITHOUT an embedded public point, and OpenSSL 3 writes none: for those keys this
+script is the only place the match is checked (it does the real elliptic-curve comparison). It also
+applies, rule for rule, the checks the firmware makes (src/enterprise.rs, src/pem.rs, src/der.rs), so
+"PASS" here means the device will accept the upload.
 
 Exit status: 0 when everything passes, 1 otherwise. The key and the passphrase are never printed.
-Needs the `cryptography` package for the cryptographic checks (`pip install cryptography`);
+Needs the cryptography package for the cryptographic checks (pip install cryptography);
 without it only the structural checks run and the result can be at best "PARTIAL".
 
 How to produce the inputs (OpenSSL 3):
 
-    cat leaf.pem issuing-ca.pem root.pem > chain.pem          # leaf first
-    openssl pkcs8 -topk8 -in leaf.key -out key.p8.pem \\
-        -v2 aes-256-cbc -v2prf hmacWithSHA384 -iter 10000
+    openssl pkcs8 -topk8 -in leaf.key -out key.p8.pem -v2 aes-256-cbc -v2prf hmacWithSHA384 -iter 10000
 """
 
 from __future__ import annotations
@@ -40,6 +36,8 @@ MAX_IDENTITY_BYTES = 64
 MIN_PASSPHRASE_BYTES = 8
 MAX_PASSPHRASE_BYTES = 128
 MIN_ITERATIONS = 1000
+# The device decrypts the key in software at the commit (src/contract.rs MAX_PBKDF2_ITERATIONS).
+MAX_ITERATIONS = 20000
 MAX_WRITE_BYTES = 512
 MAX_LINE = 128
 
@@ -357,6 +355,9 @@ def device_checks_key(pem: str) -> list[tuple[str, str]]:
         problems.append(f"the PBKDF2 PRF must be HMAC-SHA-384 or -512 (it is {summary['prf']})")
     if summary["iterations"] < MIN_ITERATIONS:
         problems.append(f"PBKDF2 needs at least {MIN_ITERATIONS} iterations (it has {summary['iterations']})")
+    if summary["iterations"] > MAX_ITERATIONS:
+        problems.append(f"PBKDF2 may use at most {MAX_ITERATIONS} iterations because the device decrypts the key in "
+                        f"software at the commit (it has {summary['iterations']}); re-encrypt with -iter 10000")
     if problems:
         return [("FAIL", "key: " + "; ".join(problems))]
     return [("PASS", f"key: PKCS#8, PBES2/PBKDF2-{summary['prf'].upper()} ({summary['iterations']} iterations), AES-256-CBC")]
