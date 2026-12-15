@@ -4,6 +4,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 
 ## [0.9.0] - 2026-12-14
 
+### Corrected after the first CI runs (same version)
+
+- **Dependencies** (from the first `Cargo.lock`): `embassy-executor` 0.9 -> **0.10** (it must be the version `esp-rtos`
+  0.5 runs; the lock had both); `trouble-host` 0.8 -> **0.7** (it must use the `bt-hci` 0.9 that `esp-radio` 1.0.0-rc.0
+  implements; the lock had `bt-hci` 0.9 and 0.10); `embassy-net` 0.8 -> **0.9** and `heapless` **0.9.4** (removes
+  `heapless` 0.8.0 and its eight RustSec "unsound" advisories). Every other `"*"` is now the resolved version.
+  `Cargo.lock` must be generated again.
+- **Audit**: RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5 via `trouble-host` -> `p256` 0.13, BLE pairing) is accepted until
+  2027-03-31 as risk R48; the audit job ignores only that advisory, behind a date check, and shows where each flagged
+  crate comes from.
+- **Validator**: the lock-file check reads `Cargo.lock` as TOML. It fails on the 0.8.0 lock, on a direct ESP-IDF
+  dependency and on two versions of a crate the firmware needs once (`embassy-executor`, `bt-hci`, ...); a
+  transitive ESP-IDF crate (from `mbedtls-rs-sys`) is a note. The workflow is manual-only (`workflow_dispatch`) and the
+  validator fails on any automatic trigger.
+- **Tests**: `req_sta_001_mixed_credentials_are_reported_as_such` built a device with key-store level `none`, so the
+  default build refused its Identity write; it now uses `common::enterprise_ready()`. `tests/pbes2_kat.rs` typed an
+  array of byte strings of different lengths (E0308). Three unused imports removed.
+
 **The runtime is replaced: `esp-hal`, `esp-rtos` and the Embassy executor, with no FreeRTOS and no ESP-IDF.** The ESP-IDF
 firmware of 0.8.0 (FreeRTOS, NimBLE, NVS, the ESP-TEE vault) is gone. Every rule stayed in the host-tested library;
 the firmware files are new wiring. **Breaking:** a different firmware, a different partition table (`partitions.csv`)

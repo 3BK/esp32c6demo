@@ -29,7 +29,7 @@ telemetry sample to the target.
 > **What was and was not verified.** The library (all rules) was checked by a validator script, by Python reference
 > implementations and by a syntax parse; it has **never been compiled or unit-tested** because the environment that
 > produced it had no Rust toolchain. **Nothing in `src/fw/` (the wiring to `esp-hal`, `esp-radio`, `trouble-host` and
-> `mbedtls-rs`) has been type-checked or run**, there is **no `Cargo.lock`**, and the TLS date check is **not enabled**
+> `mbedtls-rs`) has been type-checked or run**, `Cargo.lock` must be **regenerated** after the dependency corrections, and the TLS date check is **not enabled**
 > (R44). See [docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md#what-was-and-was-not-verified) and the residual risks
 > R39, R44, R45 and R46.
 
@@ -55,9 +55,9 @@ telemetry sample to the target.
 |---|---|
 | Rust | stable **1.100.1**, edition 2024, target `riscv32imac-unknown-none-elf` (Tier 2: no `build-std`, no nightly, no `RUSTC_BOOTSTRAP`) |
 | HAL, RTOS, radio | `esp-hal` 1.3, `esp-rtos` (Embassy feature), `esp-radio` 1.0.0-rc.0 (a release candidate) |
-| Async | `embassy-executor` 0.9.0, `embassy-net` 0.8.0, `embassy-time` 0.5.0 |
+| Async | `embassy-executor` 0.10, `embassy-net` 0.9, `embassy-time` 0.5; BLE host `trouble-host` 0.7 (it must match `esp-radio`'s `bt-hci` 0.9) |
 | BLE, TLS | `trouble-host`; `mbedtls-rs` (Mbed TLS 3.x, C code underneath) |
-| Versions | several are `*` placeholders until the lock file is generated once: [docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md#version-baseline-read-2026-12-14), [Cargo.lock](docs/BUILD-AND-TEST.md#cargolock-generated-once) |
+| Versions | all pinned to what Cargo resolved, three corrected; see [docs/BUILD-AND-TEST.md](docs/BUILD-AND-TEST.md#version-baseline-resolved-2026-12-14). Regenerate `Cargo.lock` after any change ([how](docs/BUILD-AND-TEST.md#cargolock-generated-once)) |
 
 ## Quick start
 

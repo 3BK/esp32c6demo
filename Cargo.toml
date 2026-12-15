@@ -41,43 +41,44 @@ panic = "abort"
 opt-level = "s"   # esp-hal and the radio drivers do not work at opt-level 0
 
 ## ---------------------------------------------------------------------------------------------
-## DEPENDENCIES: READ THIS FIRST
+## DEPENDENCIES
 ##
-## Nothing below was resolved against crates.io: the environment that produced this package had no
-## network and no Rust toolchain, so there is NO Cargo.lock (the 0.8.0 one described ESP-IDF crates
-## and cannot be reused). Version requirements marked "UNVERIFIED" are placeholders ("*") for
-## crates whose current version I could not confirm; the others come from the esp-hal repository's own
-## examples as read on 2026-12-14 or from its release notes. First build on a machine with network
-## access:
-##     cargo update            # resolves everything and writes Cargo.lock
-##     cargo tree -d           # look for two versions of esp-hal, embassy-executor, embassy-net
-##     cargo audit
-## Commit Cargo.lock; CI builds with --locked and fails without it (docs/BUILD-AND-TEST.md).
+## Every version below was resolved by Cargo in CI on 2026-12-14 (the first Cargo.lock) and then
+## corrected where that lock showed a problem. Three constraints hold the set together; do not move one
+## crate without the others (`cargo tree -d --target riscv32imac-unknown-none-elf` must not list
+## embassy-executor or bt-hci twice; scripts/validate_contracts.py fails if it does):
+##   * embassy-executor must be the version esp-rtos is built on (esp-rtos 0.5 -> embassy-executor 0.10);
+##   * trouble-host must use the bt-hci version esp-radio implements (esp-radio 1.0.0-rc.0 -> bt-hci 0.9,
+##     which is trouble-host 0.7; trouble-host 0.8 moved to bt-hci 0.10 and cannot drive this controller);
+##   * embassy-net 0.9 (heapless 0.9, smoltcp 0.13): 0.8 pulled heapless 0.8.0, which has eight
+##     RustSec "unsound" advisories fixed only in heapless >= 0.9.4.
+## Known and accepted: crypto-bigint 0.5.5 (RUSTSEC-2026-0387) through trouble-host -> p256 0.13, the
+## P-256 key agreement of BLE pairing. No trouble-host release avoids it; risk R48.
 ## ---------------------------------------------------------------------------------------------
 
 ## Library (host tests and firmware). Both are `no_std`.
 [dependencies]
 embedded-storage = "0.3"
-aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }   # UNVERIFIED line (0.10 is the one the code is written against)
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }   # resolved 0.10.3
 
 ## Firmware only: bare metal, RISC-V, no ESP-IDF.
 [target.'cfg(target_os = "none")'.dependencies]
 esp-hal = { version = "1.3", features = ["esp32c6", "unstable"] }              # 1.3: esp-radio 1.0.0-rc.0 requires it
 esp-radio = { version = "1.0.0-rc.0", features = ["esp32c6", "wifi", "ble", "unstable"] }
-esp-rtos = { version = "*", features = ["esp32c6", "embassy", "esp-radio"] }   # UNVERIFIED version
-esp-alloc = "*"                                                                # UNVERIFIED version
-esp-println = { version = "*", features = ["esp32c6", "log-04"] }              # UNVERIFIED version
-esp-storage = { version = "*", features = ["esp32c6"] }                        # UNVERIFIED version
-esp-bootloader-esp-idf = { version = "*", features = ["esp32c6"] }             # UNVERIFIED version
-embassy-executor = "0.9.0"                                                      # esp-hal example
-embassy-net = { version = "0.8.0", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
-embassy-time = "0.5.0"                                                          # esp-hal example
-embassy-sync = "*"                                                              # UNVERIFIED version
-embassy-futures = "*"                                                           # UNVERIFIED version
-trouble-host = { version = "*", features = ["gatt", "peripheral", "security"] } # UNVERIFIED version and feature names
-mbedtls-rs = "*"                                                                # UNVERIFIED version (esp-rs/mbedtls-rs)
-heapless = "*"                                                                  # UNVERIFIED version
-static_cell = "2.1.0"                                                           # esp-hal example
-critical-section = "*"                                                          # UNVERIFIED version
+esp-rtos = { version = "0.5", features = ["esp32c6", "embassy", "esp-radio"] }  # resolved 0.5.0
+esp-alloc = "0.12"                                                              # resolved 0.12.0
+esp-println = { version = "0.19", features = ["esp32c6", "log-04"] }            # resolved 0.19.0
+esp-storage = { version = "0.11", features = ["esp32c6"] }                      # resolved 0.11.0
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32c6"] }            # resolved 0.7.0 (support for the ESP-IDF 2nd-stage bootloader; not ESP-IDF)
+embassy-executor = "0.10"                                                       # MUST match esp-rtos 0.5 (0.9 here gave two executors)
+embassy-net = { version = "0.9", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }  # 0.8 pulled heapless 0.8.0 (RUSTSEC-2026-0574..0582)
+embassy-time = "0.5.1"                                                          # resolved 0.5.2
+embassy-sync = "0.9"                                                            # resolved 0.9.0
+embassy-futures = "0.1"                                                         # resolved 0.1.2
+trouble-host = { version = "0.7", features = ["gatt", "peripheral", "security"] }  # MUST use bt-hci 0.9 like esp-radio 1.0.0-rc.0 (0.8 uses bt-hci 0.10)
+mbedtls-rs = "0.4"                                                              # resolved 0.4.0
+heapless = "0.9.4"                                                              # 0.9.4 is the first release without RUSTSEC-2026-0574..0582
+static_cell = "2.1"                                                             # resolved 2.1.1
+critical-section = "1.2"                                                        # resolved 1.2.0
 nb = "1"
-log = "0.4.17"                                                                  # esp-hal example
+log = "0.4.17"                                                                  # resolved 0.4.35
