@@ -108,10 +108,7 @@ pub fn enterprise_ready() -> Provisioning {
 
 /// `kek-init`: the vault draws a KEK and the state notes it.
 pub fn with_kek(provisioning: &mut Provisioning, vault: &mut FakeVault) {
-    assert!(
-        provisioning.init_kek(vault).is_ok(),
-        "kek-init was refused"
-    );
+    assert!(provisioning.init_kek(vault).is_ok(), "kek-init was refused");
 }
 
 /// An enterprise state that has its KEK and everything staged, ready to commit.

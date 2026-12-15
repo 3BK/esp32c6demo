@@ -36,11 +36,35 @@ fn req_emb_003_the_plan_refuses_exactly_what_the_profile_refuses() {
         key_size: 16,
     };
     let cases: Vec<(&str, Provisioning, LinkSecurity, Characteristic, &[u8])> = vec![
-        ("no link security", Provisioning::new(), LinkSecurity::NONE, Characteristic::Ssid, &b"x"[..]),
-        ("not authenticated", Provisioning::new(), weak, Characteristic::Commit, &b"commit"[..]),
-        ("status is read-only", Provisioning::new(), SECURE, Characteristic::Status, &b"x"[..]),
+        (
+            "no link security",
+            Provisioning::new(),
+            LinkSecurity::NONE,
+            Characteristic::Ssid,
+            &b"x"[..],
+        ),
+        (
+            "not authenticated",
+            Provisioning::new(),
+            weak,
+            Characteristic::Commit,
+            &b"commit"[..],
+        ),
+        (
+            "status is read-only",
+            Provisioning::new(),
+            SECURE,
+            Characteristic::Status,
+            &b"x"[..],
+        ),
         ("locked", locked(), SECURE, Characteristic::Ssid, &b"x"[..]),
-        ("locked commit", locked(), SECURE, Characteristic::Commit, &b"commit"[..]),
+        (
+            "locked commit",
+            locked(),
+            SECURE,
+            Characteristic::Commit,
+            &b"commit"[..],
+        ),
         (
             "faulted",
             Provisioning::from_stored(true, None, None, None, None),
@@ -48,7 +72,13 @@ fn req_emb_003_the_plan_refuses_exactly_what_the_profile_refuses() {
             Characteristic::Ssid,
             &b"x"[..],
         ),
-        ("bad command", Provisioning::new(), SECURE, Characteristic::Commit, &b"Commit"[..]),
+        (
+            "bad command",
+            Provisioning::new(),
+            SECURE,
+            Characteristic::Commit,
+            &b"Commit"[..],
+        ),
     ];
     for (name, mut provisioning, link, characteristic, data) in cases {
         let plan = plan_write(&provisioning, link, characteristic, data);
@@ -72,7 +102,10 @@ fn req_emb_003_a_valid_commit_is_planned_as_a_stepped_commit_and_the_rest_as_qui
         (Characteristic::Ssid, SSID.as_bytes()),
         (Characteristic::Mode, b"wpa2".as_slice()),
         (Characteristic::EnterpriseKek, b"kek-init".as_slice()),
-        (Characteristic::TelemetryUrl, b"https://t.example.test/x".as_slice()),
+        (
+            Characteristic::TelemetryUrl,
+            b"https://t.example.test/x".as_slice(),
+        ),
         // A wrong kek-init payload is the profile's to refuse: it is a quick write.
         (Characteristic::EnterpriseKek, b"nope".as_slice()),
     ] {
@@ -95,7 +128,8 @@ fn req_emb_003_a_planned_commit_ends_as_the_profile_reports_it() {
         panic!("the staged values are valid");
     };
     prepared.step(u32::MAX);
-    let outcome = commit_outcome(provisioning.commit_prepared(&mut vault, prepared, |_| Ok::<(), ()>(())));
+    let outcome =
+        commit_outcome(provisioning.commit_prepared(&mut vault, prepared, |_| Ok::<(), ()>(())));
     assert_eq!(outcome, WriteOutcome::Committed);
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
 }
@@ -121,7 +155,11 @@ fn req_emb_003_commit_outcomes_map_to_the_same_att_errors_as_the_profile() {
             att: AttError(error.att_code()),
             reason: RejectReason::Config(error),
         });
-        assert_eq!(commit_outcome::<()>(Err(CommitError::Rejected(error))), expected, "{error:?}");
+        assert_eq!(
+            commit_outcome::<()>(Err(CommitError::Rejected(error))),
+            expected,
+            "{error:?}"
+        );
         assert_eq!(config_rejection(error), expected, "{error:?}");
     }
 }

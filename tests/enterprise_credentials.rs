@@ -162,7 +162,16 @@ fn req_ent_001_base64_is_strict() {
     assert_eq!(base64_decode("QUI="), Ok(b"AB".to_vec()));
     assert_eq!(base64_decode("QQ=="), Ok(b"A".to_vec()));
     for bad in [
-        "", "QUJ", "QU*D", "QUJ=", "QR==", "Q===QUJD", "QUJD====", "QU JD", "QUJD\n", "QUJD=QUJD",
+        "",
+        "QUJ",
+        "QU*D",
+        "QUJ=",
+        "QR==",
+        "Q===QUJD",
+        "QUJD====",
+        "QU JD",
+        "QUJD\n",
+        "QUJD=QUJD",
     ] {
         assert_eq!(base64_decode(bad), Err(PemError::Base64), "{bad:?}");
     }
@@ -218,7 +227,9 @@ fn req_ent_001_pem_armour_is_strict() {
 
 #[test]
 fn req_ent_001_pem_text_bytes_are_printable_ascii_and_white_space() {
-    for byte in [b'A', b'z', b'0', b'+', b'/', b'=', b'-', b' ', b'\n', b'\r', b'\t'] {
+    for byte in [
+        b'A', b'z', b'0', b'+', b'/', b'=', b'-', b' ', b'\n', b'\r', b'\t',
+    ] {
         assert!(is_pem_text_byte(byte), "{byte}");
     }
     for byte in [0u8, 7, 0x1b, 0x7f, 0x80, 0xc3, 0xff] {
@@ -316,7 +327,10 @@ fn req_ent_002_damaged_keys_are_rejected_and_never_panic() {
     };
     let der = &blocks[0].der;
     for cut in 0..der.len() {
-        assert!(summarize_encrypted_pkcs8(&der[..cut]).is_none(), "cut at {cut}");
+        assert!(
+            summarize_encrypted_pkcs8(&der[..cut]).is_none(),
+            "cut at {cut}"
+        );
     }
     for position in 0..der.len() {
         let mut damaged = der.clone();
@@ -368,14 +382,20 @@ fn req_prov_013_the_identity_is_printable_ascii_without_spaces() {
             "{bad:?}"
         );
     }
-    assert_eq!(normalize_identity("  device-0001@example.test \r\n"), "device-0001@example.test");
+    assert_eq!(
+        normalize_identity("  device-0001@example.test \r\n"),
+        "device-0001@example.test"
+    );
 }
 
 // --- The iteration cap and the decrypted key (REQ-ENT-002, REQ-VAULT-004) -------------------------------------
 
 #[test]
 fn req_ent_002_the_iteration_count_must_be_within_the_range_the_device_can_run() {
-    assert_eq!(validate_key(&normalize_pem(&pki::key_max_iterations())), Ok(()));
+    assert_eq!(
+        validate_key(&normalize_pem(&pki::key_max_iterations())),
+        Ok(())
+    );
     assert_eq!(
         validate_key(&normalize_pem(&pki::key_hostile_iterations())),
         Err(ConfigError::KeyProtection)
@@ -396,13 +416,19 @@ fn req_vault_004_a_certificate_reports_its_public_point() {
     };
     assert_eq!(summary.public_point.len(), 97);
     assert_eq!(summary.public_point.first(), Some(&4u8));
-    assert_eq!(summary.public_point, common::hex(pki::LEAF_PUBLIC_POINT_HEX).as_slice());
+    assert_eq!(
+        summary.public_point,
+        common::hex(pki::LEAF_PUBLIC_POINT_HEX).as_slice()
+    );
 }
 
 #[test]
 fn req_vault_004_a_decrypted_p384_key_is_recognised_with_or_without_its_public_point() {
     let plain = common::hex(pki::KEY_GOOD_DER_HEX);
-    assert_eq!(parse_pkcs8_ec_key(&plain).map(|key| key.public_point), Ok(None));
+    assert_eq!(
+        parse_pkcs8_ec_key(&plain).map(|key| key.public_point),
+        Ok(None)
+    );
     let with_public = common::hex(pki::KEY_WITH_PUBLIC_DER_HEX);
     let leaf_point = common::hex(pki::LEAF_PUBLIC_POINT_HEX);
     assert_eq!(
@@ -416,13 +442,19 @@ fn req_vault_004_a_structure_that_is_not_a_p384_key_is_refused_by_kind() {
     let plain = common::hex(pki::KEY_GOOD_DER_HEX);
     // Garbage, truncations and trailing bytes: a wrong passphrase looks like this.
     assert_eq!(parse_pkcs8_ec_key(&[]).err(), Some(EcKeyError::Structure));
-    assert_eq!(parse_pkcs8_ec_key(&[0x30, 0x03, 0x02, 0x01, 0x00]).err(), Some(EcKeyError::Structure));
+    assert_eq!(
+        parse_pkcs8_ec_key(&[0x30, 0x03, 0x02, 0x01, 0x00]).err(),
+        Some(EcKeyError::Structure)
+    );
     for cut in 0..plain.len() {
         assert!(parse_pkcs8_ec_key(&plain[..cut]).is_err(), "cut at {cut}");
     }
     let mut trailing = plain.clone();
     trailing.push(0);
-    assert_eq!(parse_pkcs8_ec_key(&trailing).err(), Some(EcKeyError::Structure));
+    assert_eq!(
+        parse_pkcs8_ec_key(&trailing).err(),
+        Some(EcKeyError::Structure)
+    );
     // The same structure on another curve: the last byte of the secp384r1 OID changed.
     let oid = [0x2b, 0x81, 0x04, 0x00, 0x22];
     let Some(at) = plain.windows(5).position(|window| window == oid) else {
@@ -430,7 +462,10 @@ fn req_vault_004_a_structure_that_is_not_a_p384_key_is_refused_by_kind() {
     };
     let mut other_curve = plain.clone();
     other_curve[at + 4] = 0x0a;
-    assert_eq!(parse_pkcs8_ec_key(&other_curve).err(), Some(EcKeyError::Curve));
+    assert_eq!(
+        parse_pkcs8_ec_key(&other_curve).err(),
+        Some(EcKeyError::Curve)
+    );
     // Flipping any byte never panics.
     for position in 0..plain.len() {
         let mut damaged = plain.clone();

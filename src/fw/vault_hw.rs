@@ -17,11 +17,11 @@
 //! a block without the `HMAC_UP` purpose); `Rng::new` and
 //! `Rng::random`. The hardware RNG is a true random source only while the radio is on (it is, during
 //! provisioning, which is the only time a handle is drawn).
+use esp_hal::hmac::{Hmac, HmacPurpose, KeyId};
+use esp_hal::rng::Rng;
 use esp32c6_embassy_demo::contract::KEK_HANDLE_BYTES;
 use esp32c6_embassy_demo::hmac_vault::{Entropy, RootKey};
 use esp32c6_embassy_demo::vault::VaultError;
-use esp_hal::hmac::{Hmac, HmacPurpose, KeyId};
-use esp_hal::rng::Rng;
 
 /// The eFuse key block the vault uses.
 pub const HMAC_KEY_BLOCK: KeyId = KeyId::Key0;

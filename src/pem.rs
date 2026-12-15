@@ -135,7 +135,9 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, PemError> {
 fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && label == label.trim()
-        && label.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b' ')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte == b' ')
 }
 
 /// Decode every PEM block in `pem`. Text outside blocks (other than blank lines) is an error.

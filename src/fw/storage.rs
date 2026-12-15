@@ -19,9 +19,11 @@ use core::cell::RefCell;
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as Raw;
-use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
-use esp32c6_embassy_demo::contract::{CONFIG_PARTITION_LABEL, STORE_REGION_BYTES};
+use embedded_storage::nor_flash::{
+    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+};
 use esp_storage::FlashStorage;
+use esp32c6_embassy_demo::contract::{CONFIG_PARTITION_LABEL, STORE_REGION_BYTES};
 
 /// The label of the KEK-handle partition and its size (one erase sector).
 pub const HANDLE_PARTITION_LABEL: &str = "kek_slot";
@@ -108,8 +110,9 @@ pub fn find_layout(flash: &SharedFlash) -> Result<Layout, LayoutError> {
     let mut handle: Option<(u32, usize)> = None;
     flash.lock(|flash| -> Result<(), LayoutError> {
         let mut flash = flash.borrow_mut();
-        let table = esp_bootloader_esp_idf::partitions::read_partition_table(&mut *flash, &mut buffer)
-            .map_err(|_| LayoutError::TableUnreadable)?;
+        let table =
+            esp_bootloader_esp_idf::partitions::read_partition_table(&mut *flash, &mut buffer)
+                .map_err(|_| LayoutError::TableUnreadable)?;
         for entry in table.iter() {
             let found = (entry.offset(), entry.len() as usize);
             match entry.label_as_str() {

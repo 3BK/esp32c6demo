@@ -19,11 +19,6 @@ use embassy_executor::Spawner;
 use embassy_net::{Config as NetConfig, StackResources};
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_time::{Duration, Timer};
-use esp32c6_embassy_demo::config::ProvisioningState;
-use esp32c6_embassy_demo::hmac_vault::{FlashHandleSlot, HmacVault};
-use esp32c6_embassy_demo::keystore::{KeyProtection, KeyStore, key_store_allows, required_key_protection};
-use esp32c6_embassy_demo::kvstore::{ConfigStore, load_provisioning};
-use esp32c6_embassy_demo::vault::KeyVault as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::hmac::Hmac;
 use esp_hal::rng::Rng;
@@ -31,6 +26,13 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_radio::ble::controller::BleConnector;
 use esp_radio::wifi::{ControllerConfig, WifiController};
 use esp_storage::FlashStorage;
+use esp32c6_embassy_demo::config::ProvisioningState;
+use esp32c6_embassy_demo::hmac_vault::{FlashHandleSlot, HmacVault};
+use esp32c6_embassy_demo::keystore::{
+    KeyProtection, KeyStore, key_store_allows, required_key_protection,
+};
+use esp32c6_embassy_demo::kvstore::{ConfigStore, load_provisioning};
+use esp32c6_embassy_demo::vault::KeyVault as _;
 use static_cell::StaticCell;
 use trouble_host::prelude::ExternalController;
 
@@ -88,20 +90,36 @@ pub async fn run(spawner: Spawner) -> ! {
 
     // --- flash, store, vault ---------------------------------------------------------------------------
     static FLASH: StaticCell<SharedFlash> = StaticCell::new();
-    let flash: &'static SharedFlash =
-        FLASH.init(BlockingMutex::new(RefCell::new(FlashStorage::new(peripherals.FLASH))));
+    let flash: &'static SharedFlash = FLASH.init(BlockingMutex::new(RefCell::new(
+        FlashStorage::new(peripherals.FLASH),
+    )));
     let layout = match find_layout(flash) {
         Ok(layout) => layout,
-        Err(error) => park(&alloc::format!("the partition table is unusable ({error:?}); see partitions.csv")).await,
+        Err(error) => {
+            park(&alloc::format!(
+                "the partition table is unusable ({error:?}); see partitions.csv"
+            ))
+            .await
+        }
     };
     let handle = FlashHandle::new(flash);
     let store = match ConfigStore::open(handle, layout.config_offset) {
         Ok(store) => store,
-        Err(error) => park(&alloc::format!("the configuration store cannot open ({error})")).await,
+        Err(error) => {
+            park(&alloc::format!(
+                "the configuration store cannot open ({error})"
+            ))
+            .await
+        }
     };
     let slot = match FlashHandleSlot::new(handle, layout.handle_offset) {
         Ok(slot) => slot,
-        Err(error) => park(&alloc::format!("the KEK handle sector cannot open ({error})")).await,
+        Err(error) => {
+            park(&alloc::format!(
+                "the KEK handle sector cannot open ({error})"
+            ))
+            .await
+        }
     };
     let mut rng = Rng::new();
     let seed = u64::from(rng.random()) | (u64::from(rng.random()) << 32);
@@ -127,7 +145,9 @@ pub async fn run(spawner: Spawner) -> ! {
         required_key_protection()
     );
     if !key_store_allows(protection) {
-        log::warn!("Enterprise Wi-Fi is unavailable on this board: the eFuse HMAC key is not usable");
+        log::warn!(
+            "Enterprise Wi-Fi is unavailable on this board: the eFuse HMAC key is not usable"
+        );
     }
     let mut provisioning = load_provisioning(&store, protection, kek_present);
     if provisioning.state() == ProvisioningState::Unprovisioned {
@@ -136,7 +156,9 @@ pub async fn run(spawner: Spawner) -> ! {
             log::warn!("Vault: could not destroy a stale KEK: {error}");
         }
     } else if !provisioning.verify_vault(&mut vault) {
-        log::error!("The sealed enterprise key cannot be opened: the device is faulted; a personality reset is required");
+        log::error!(
+            "The sealed enterprise key cannot be opened: the device is faulted; a personality reset is required"
+        );
     }
 
     // --- shared state ----------------------------------------------------------------------------------
@@ -172,7 +194,10 @@ pub async fn run(spawner: Spawner) -> ! {
     spawn!(spawner, ble::ble_task(shared, ble_controller));
     spawn!(spawner, wifi::net_task(runner));
     spawn!(spawner, wifi::wifi_task(shared, controller, stack));
-    spawn!(spawner, telemetry::telemetry_task(shared, stack, tls_reference));
+    spawn!(
+        spawner,
+        telemetry::telemetry_task(shared, stack, tls_reference)
+    );
     spawn!(
         spawner,
         hmi::hmi_task(
@@ -190,7 +215,10 @@ pub async fn run(spawner: Spawner) -> ! {
     );
     // The supervisor arms the watchdog; every task has one deadline to report for the first time.
     spawn!(spawner, supervisor::supervisor_task(shared, timg0.wdt));
-    log::info!("Boot complete: state {:?}", shared.prov.lock().await.state());
+    log::info!(
+        "Boot complete: state {:?}",
+        shared.prov.lock().await.state()
+    );
     loop {
         Timer::after(Duration::from_secs(3600)).await;
     }

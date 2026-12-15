@@ -20,13 +20,16 @@ use esp32c6_embassy_demo::contract::{
 };
 use esp32c6_embassy_demo::keystore::KeyProtection;
 use esp32c6_embassy_demo::vault::{
-    KeyVault, NullVault, RECORD_MAGIC, RECORD_SUITE, RECORD_VERSION, RecordError, Sealed, VaultError,
-    build_record, open_enterprise_key, parse_record,
+    KeyVault, NullVault, RECORD_MAGIC, RECORD_SUITE, RECORD_VERSION, RecordError, Sealed,
+    VaultError, build_record, open_enterprise_key, parse_record,
 };
 
 /// Replace the staged key by `pem` (an empty write clears it, then it is uploaded in chunks).
 fn restage_key(provisioning: &mut Provisioning, pem: &str) {
-    assert_eq!(provisioning.stage(ConfigField::Key, b""), Ok(UpdateOutcome::Changed));
+    assert_eq!(
+        provisioning.stage(ConfigField::Key, b""),
+        Ok(UpdateOutcome::Changed)
+    );
     for chunk in chunks(pem, 200) {
         stage_text(provisioning, ConfigField::Key, chunk);
     }
@@ -48,7 +51,10 @@ fn req_vault_001_kek_init_draws_a_kek_once_per_connection() {
     assert!(vault.has_kek());
     assert_eq!(vault.generated, 1);
     // A second kek-init in the same connection is refused and changes nothing.
-    assert_eq!(provisioning.init_kek(&mut vault), Err(ConfigError::KekExists));
+    assert_eq!(
+        provisioning.init_kek(&mut vault),
+        Err(ConfigError::KekExists)
+    );
     assert_eq!(vault.generated, 1);
     assert!(vault.has_kek());
 }
@@ -59,7 +65,10 @@ fn req_vault_001_a_stale_kek_of_unknown_history_is_destroyed_never_reused() {
     let mut vault = FakeVault::new();
     // A KEK left in the vault by an earlier connection or a crash.
     assert_eq!(vault.generate_kek(), Ok(()));
-    assert_eq!(provisioning.init_kek(&mut vault), Err(ConfigError::KekExists));
+    assert_eq!(
+        provisioning.init_kek(&mut vault),
+        Err(ConfigError::KekExists)
+    );
     assert!(!vault.has_kek(), "the stale KEK must be gone");
     assert!(!provisioning.kek_ready());
     // The client sends kek-init again and now it works.
@@ -108,7 +117,10 @@ fn req_vault_001_the_kek_is_a_missing_field_until_it_exists() {
     with_kek(&mut provisioning, &mut vault);
     assert!(!provisioning.missing_fields().contains(&ConfigField::Kek));
     // The KEK is never a staged value.
-    assert_eq!(provisioning.stage(ConfigField::Kek, b"anything"), Err(ConfigError::Incomplete));
+    assert_eq!(
+        provisioning.stage(ConfigField::Kek, b"anything"),
+        Err(ConfigError::Incomplete)
+    );
     // A personal mode never asks for it.
     stage_text(&mut provisioning, ConfigField::Mode, "wpa2");
     assert!(!provisioning.missing_fields().contains(&ConfigField::Kek));
@@ -124,14 +136,20 @@ fn req_vault_002_a_kek_dies_with_the_connection_that_created_it() {
     assert!(!vault.has_kek());
     // The commit that follows cannot happen: the KEK is a missing field again.
     assert_eq!(provisioning.prepare_commit(), Err(ConfigError::Incomplete));
-    assert!(!provisioning.discard_kek(&mut vault), "nothing left to destroy");
+    assert!(
+        !provisioning.discard_kek(&mut vault),
+        "nothing left to destroy"
+    );
 }
 
 #[test]
 fn req_vault_002_the_committed_kek_is_never_discarded() {
     let (mut provisioning, mut vault) = locked_enterprise("wpa3-enterprise");
     assert!(!provisioning.discard_kek(&mut vault));
-    assert!(vault.has_kek(), "the committed KEK opens the key at every boot");
+    assert!(
+        vault.has_kek(),
+        "the committed KEK opens the key at every boot"
+    );
 }
 
 #[test]
@@ -153,11 +171,15 @@ fn req_vault_002_a_kek_encrypts_exactly_once() {
 #[test]
 fn req_vault_002_a_failed_persist_destroys_the_used_kek_and_a_retry_needs_a_new_one() {
     let (mut provisioning, mut vault) = enterprise_staged("wpa3-enterprise");
-    let result = provisioning.commit_with_vault(&mut vault, |_| Err::<(), &str>("flash write failed"));
+    let result =
+        provisioning.commit_with_vault(&mut vault, |_| Err::<(), &str>("flash write failed"));
     assert_eq!(result, Err(CommitError::Persist("flash write failed")));
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
     assert_eq!(vault.seals, 1);
-    assert!(!vault.has_kek(), "a used KEK must not survive a failed commit");
+    assert!(
+        !vault.has_kek(),
+        "a used KEK must not survive a failed commit"
+    );
     assert!(!provisioning.kek_ready());
     // The staged values survive; the client sends kek-init again and commits again.
     assert_eq!(provisioning.prepare_commit(), Err(ConfigError::Incomplete));
@@ -165,7 +187,10 @@ fn req_vault_002_a_failed_persist_destroys_the_used_kek_and_a_retry_needs_a_new_
     assert_eq!(provisioning.readiness(), CommitReadiness::Ready);
     assert!(commit_enterprise(&mut provisioning, &mut vault).is_ok());
     assert_eq!(vault.seals, 2);
-    assert_ne!(vault.ivs[0], vault.ivs[1], "the retry used a different KEK and IV");
+    assert_ne!(
+        vault.ivs[0], vault.ivs[1],
+        "the retry used a different KEK and IV"
+    );
 }
 
 #[test]
@@ -178,7 +203,10 @@ fn req_vault_002_a_failed_round_trip_destroys_the_used_kek() {
         Ok::<(), ()>(())
     });
     assert_eq!(result, Err(CommitError::Rejected(ConfigError::Vault)));
-    assert_eq!(calls, 0, "nothing is persisted when the vault round trip differs");
+    assert_eq!(
+        calls, 0,
+        "nothing is persisted when the vault round trip differs"
+    );
     assert!(!vault.has_kek());
     assert!(!provisioning.kek_ready());
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
@@ -191,7 +219,10 @@ fn req_vault_002_a_vault_that_vanished_before_the_seal_leaves_the_kek_flag_alone
     let result = commit_enterprise(&mut provisioning, &mut vault);
     assert_eq!(result, Err(CommitError::Rejected(ConfigError::Vault)));
     assert_eq!(vault.seals, 0);
-    assert!(provisioning.kek_ready(), "no encryption happened, so the KEK was not used up");
+    assert!(
+        provisioning.kek_ready(),
+        "no encryption happened, so the KEK was not used up"
+    );
     // The staged values are intact: once the vault answers again the commit works.
     vault.unavailable = false;
     assert!(commit_enterprise(&mut provisioning, &mut vault).is_ok());
@@ -217,17 +248,31 @@ fn req_vault_004_the_opened_key_is_the_openssl_der_of_the_uploaded_key() {
 
 #[test]
 fn req_vault_004_a_wrong_passphrase_is_refused_by_the_device_and_costs_nothing() {
-    for wrong in ["wrong-passphrase-x", "synthetic-test-passphrase-2", "xxxxxxxx"] {
+    for wrong in [
+        "wrong-passphrase-x",
+        "synthetic-test-passphrase-2",
+        "xxxxxxxx",
+    ] {
         let (mut provisioning, mut vault) = enterprise_staged("wpa3-enterprise");
         restage_passphrase(&mut provisioning, wrong);
         let result = commit_enterprise(&mut provisioning, &mut vault);
-        assert_eq!(result, Err(CommitError::Rejected(ConfigError::KeyPassphrase)), "{wrong}");
-        assert_eq!(vault.seals, 0, "a refusal before the vault must not use the KEK");
+        assert_eq!(
+            result,
+            Err(CommitError::Rejected(ConfigError::KeyPassphrase)),
+            "{wrong}"
+        );
+        assert_eq!(
+            vault.seals, 0,
+            "a refusal before the vault must not use the KEK"
+        );
         assert!(provisioning.kek_ready());
         assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
         // The client corrects the passphrase and commits again on the same KEK.
         restage_passphrase(&mut provisioning, pki::PASSPHRASE);
-        assert!(commit_enterprise(&mut provisioning, &mut vault).is_ok(), "{wrong}");
+        assert!(
+            commit_enterprise(&mut provisioning, &mut vault).is_ok(),
+            "{wrong}"
+        );
         assert_eq!(vault.seals, 1);
     }
 }
@@ -305,7 +350,9 @@ fn req_vault_004_a_key_without_a_public_point_cannot_be_matched_and_is_accepted(
 fn sample_sealed(length: usize) -> Sealed {
     Sealed {
         iv: [7u8; VAULT_IV_BYTES],
-        ciphertext: (0..length).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect(),
+        ciphertext: (0..length)
+            .map(|index| u8::try_from(index % 251).unwrap_or(0))
+            .collect(),
         tag: [9u8; VAULT_TAG_BYTES],
     }
 }
@@ -335,10 +382,18 @@ fn req_vault_003_a_real_record_is_small_and_contains_neither_the_key_nor_the_pas
     let (provisioning, _vault) = locked_enterprise("wpa3-enterprise");
     let record = sealed_record(&provisioning);
     assert!(record.len() <= MAX_VAULT_RECORD_BYTES);
-    assert_eq!(record.len(), VAULT_RECORD_FIXED_BYTES + 3 + 80, "an 80-byte DER plus its 3-byte framing");
+    assert_eq!(
+        record.len(),
+        VAULT_RECORD_FIXED_BYTES + 3 + 80,
+        "an 80-byte DER plus its 3-byte framing"
+    );
     let der = hex(pki::KEY_GOOD_DER_HEX);
     assert!(!record.windows(16).any(|window| window == &der[10..26]));
-    assert!(!record.windows(8).any(|window| window == pki::PASSPHRASE.as_bytes().get(..8).unwrap_or(&[])));
+    assert!(
+        !record
+            .windows(8)
+            .any(|window| window == pki::PASSPHRASE.as_bytes().get(..8).unwrap_or(&[]))
+    );
 }
 
 #[test]
@@ -350,7 +405,12 @@ fn req_vault_003_every_truncation_and_every_changed_header_byte_is_refused() {
     let mut longer = record.clone();
     longer.push(0);
     assert_eq!(parse_record(&longer), Err(RecordError::Length));
-    for (index, expected) in [(0, RecordError::Magic), (3, RecordError::Magic), (4, RecordError::Version), (5, RecordError::Suite)] {
+    for (index, expected) in [
+        (0, RecordError::Magic),
+        (3, RecordError::Magic),
+        (4, RecordError::Version),
+        (5, RecordError::Suite),
+    ] {
         let mut changed = record.clone();
         changed[index] ^= 0x01;
         assert_eq!(parse_record(&changed), Err(expected), "byte {index}");
@@ -359,7 +419,11 @@ fn req_vault_003_every_truncation_and_every_changed_header_byte_is_refused() {
     for index in [18, 19] {
         let mut changed = record.clone();
         changed[index] ^= 0x01;
-        assert_eq!(parse_record(&changed), Err(RecordError::Length), "byte {index}");
+        assert_eq!(
+            parse_record(&changed),
+            Err(RecordError::Length),
+            "byte {index}"
+        );
     }
 }
 
@@ -369,7 +433,10 @@ fn req_vault_003_the_size_limits_are_enforced() {
     assert_eq!(largest.len(), MAX_VAULT_RECORD_BYTES);
     assert!(parse_record(&largest).is_ok());
     let too_big = build_record(&sample_sealed(MAX_SEALED_DER_BYTES + 4));
-    assert!(matches!(parse_record(&too_big), Err(RecordError::TooLarge | RecordError::Length)));
+    assert!(matches!(
+        parse_record(&too_big),
+        Err(RecordError::TooLarge | RecordError::Length)
+    ));
     let smallest = build_record(&sample_sealed(4));
     assert!(parse_record(&smallest).is_ok());
     let too_small = build_record(&sample_sealed(3));
@@ -387,14 +454,20 @@ fn req_vault_005_a_record_does_not_open_under_another_kek_or_when_tampered() {
     // (a different seed gives a different KEK)
     let mut other = FakeVault::with_seed(0x1234_5678_9abc_def1);
     assert_eq!(other.generate_kek(), Ok(()));
-    assert_eq!(open_enterprise_key(&mut other, &record).err(), Some(VaultError::Authentication));
+    assert_eq!(
+        open_enterprise_key(&mut other, &record).err(),
+        Some(VaultError::Authentication)
+    );
     // Every changed byte of the sealed part is caught by the tag.
     let (device, mut vault) = locked_enterprise("wpa3-enterprise");
     let genuine = sealed_record(&device);
     for index in 6..genuine.len() {
         let mut damaged = genuine.clone();
         damaged[index] ^= 0x80;
-        assert!(open_enterprise_key(&mut vault, &damaged).is_err(), "byte {index}");
+        assert!(
+            open_enterprise_key(&mut vault, &damaged).is_err(),
+            "byte {index}"
+        );
     }
 }
 
@@ -402,12 +475,17 @@ fn req_vault_005_a_record_does_not_open_under_another_kek_or_when_tampered() {
 fn req_vault_005_framing_that_is_not_a_key_is_refused_even_when_it_authenticates() {
     let mut vault = FakeVault::new();
     assert_eq!(vault.generate_kek(), Ok(()));
-    let sealed = vault.seal(b"garbage that is not a version, a length and a PKCS#8 key......").ok();
+    let sealed = vault
+        .seal(b"garbage that is not a version, a length and a PKCS#8 key......")
+        .ok();
     let Some(sealed) = sealed else {
         panic!("the fake vault must seal");
     };
     let record = build_record(&sealed);
-    assert_eq!(open_enterprise_key(&mut vault, &record).err(), Some(VaultError::Failed));
+    assert_eq!(
+        open_enterprise_key(&mut vault, &record).err(),
+        Some(VaultError::Failed)
+    );
 }
 
 #[test]
@@ -431,7 +509,10 @@ fn req_vault_005_a_boot_that_cannot_open_the_key_faults_the_device() {
     assert!(!no_vault.verify_vault(&mut FakeVault::absent()));
     assert_eq!(no_vault.state(), ProvisioningState::Faulted);
     // A faulted device accepts nothing.
-    assert_eq!(no_vault.stage(ConfigField::Ssid, SSID.as_bytes()), Err(ConfigError::Faulted));
+    assert_eq!(
+        no_vault.stage(ConfigField::Ssid, SSID.as_bytes()),
+        Err(ConfigError::Faulted)
+    );
 }
 
 #[test]
@@ -453,10 +534,16 @@ fn req_vault_006_a_reset_leaves_no_kek_and_the_old_record_can_never_be_opened() 
     assert_eq!(vault.clear_kek(), Ok(()));
     provisioning.wipe();
     assert!(!vault.has_kek());
-    assert_eq!(open_enterprise_key(&mut vault, &old_record).err(), Some(VaultError::KekMissing));
+    assert_eq!(
+        open_enterprise_key(&mut vault, &old_record).err(),
+        Some(VaultError::KekMissing)
+    );
     // Even after a new personality got a new KEK, the old record does not authenticate.
     with_kek(&mut provisioning, &mut vault);
-    assert_eq!(open_enterprise_key(&mut vault, &old_record).err(), Some(VaultError::Authentication));
+    assert_eq!(
+        open_enterprise_key(&mut vault, &old_record).err(),
+        Some(VaultError::Authentication)
+    );
 }
 
 #[test]
@@ -464,7 +551,11 @@ fn req_vault_006_clearing_a_kek_that_does_not_exist_succeeds() {
     let mut vault = FakeVault::new();
     assert_eq!(vault.clear_kek(), Ok(()));
     let mut null = NullVault;
-    assert_eq!(null.clear_kek(), Ok(()), "a device without a vault must still be resettable");
+    assert_eq!(
+        null.clear_kek(),
+        Ok(()),
+        "a device without a vault must still be resettable"
+    );
     assert_eq!(null.kek_present(), Err(VaultError::Unavailable));
     assert_eq!(null.generate_kek(), Err(VaultError::Unavailable));
     assert!(null.seal(b"x").is_err());

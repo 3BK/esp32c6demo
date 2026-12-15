@@ -7,8 +7,8 @@ mod common;
 
 use common::vault::FakeVault;
 use common::{
-    HTTPS_URL, IDENTITY, SSID, chunks, commit_enterprise, enterprise_ready, enterprise_staged,
-    hex, locked, locked_enterprise, passphrase, pki, sealed_record, stage_all, stage_enterprise,
+    HTTPS_URL, IDENTITY, SSID, chunks, commit_enterprise, enterprise_ready, enterprise_staged, hex,
+    locked, locked_enterprise, passphrase, pki, sealed_record, stage_all, stage_enterprise,
     stage_text, with_kek,
 };
 use esp32c6_embassy_demo::config::{
@@ -31,7 +31,10 @@ fn req_prov_013_both_enterprise_modes_can_be_requested_at_first_use() {
     ] {
         let (mut provisioning, mut vault) = enterprise_staged(text);
         assert_eq!(provisioning.readiness(), CommitReadiness::Ready, "{text}");
-        assert!(commit_enterprise(&mut provisioning, &mut vault).is_ok(), "{text}");
+        assert!(
+            commit_enterprise(&mut provisioning, &mut vault).is_ok(),
+            "{text}"
+        );
         assert_eq!(provisioning.state(), ProvisioningState::Locked);
         let Some(config) = provisioning.config() else {
             panic!("a committed device has a configuration");
@@ -90,13 +93,19 @@ fn req_prov_013_a_wifi_passphrase_cannot_accompany_an_enterprise_mode() {
         provisioning.readiness(),
         CommitReadiness::Invalid(ConfigError::CredentialMix)
     );
-    assert_eq!(provisioning.prepare_commit(), Err(ConfigError::CredentialMix));
+    assert_eq!(
+        provisioning.prepare_commit(),
+        Err(ConfigError::CredentialMix)
+    );
     let mut calls = 0;
     let result = provisioning.commit_with_vault(&mut vault, |_| {
         calls += 1;
         Ok::<(), ()>(())
     });
-    assert_eq!(result, Err(CommitError::Rejected(ConfigError::CredentialMix)));
+    assert_eq!(
+        result,
+        Err(CommitError::Rejected(ConfigError::CredentialMix))
+    );
     assert_eq!(calls, 0);
     assert_eq!(vault.seals, 0, "a refused commit must not use the KEK");
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
@@ -123,7 +132,10 @@ fn req_prov_013_enterprise_material_cannot_accompany_a_personal_mode() {
             CommitReadiness::Invalid(ConfigError::CredentialMix),
             "{field:?}"
         );
-        assert_eq!(provisioning.prepare_commit(), Err(ConfigError::CredentialMix));
+        assert_eq!(
+            provisioning.prepare_commit(),
+            Err(ConfigError::CredentialMix)
+        );
     }
 }
 
@@ -175,9 +187,17 @@ fn req_prov_014_chunk_boundaries_do_not_matter() {
         for chunk in chunks(&pki::key_good(), size) {
             stage_text(&mut provisioning, ConfigField::Key, chunk);
         }
-        stage_text(&mut provisioning, ConfigField::KeyPassphrase, pki::PASSPHRASE);
+        stage_text(
+            &mut provisioning,
+            ConfigField::KeyPassphrase,
+            pki::PASSPHRASE,
+        );
         stage_text(&mut provisioning, ConfigField::TelemetryUrl, HTTPS_URL);
-        assert_eq!(provisioning.readiness(), CommitReadiness::Ready, "chunk size {size}");
+        assert_eq!(
+            provisioning.readiness(),
+            CommitReadiness::Ready,
+            "chunk size {size}"
+        );
     }
 }
 
@@ -198,9 +218,17 @@ fn req_prov_014_an_empty_write_clears_a_staged_value() {
         };
         stage_text(&mut provisioning, field, text);
         assert!(!provisioning.missing_fields().contains(&field), "{field:?}");
-        assert_eq!(provisioning.stage(field, b""), Ok(UpdateOutcome::Changed), "{field:?}");
+        assert_eq!(
+            provisioning.stage(field, b""),
+            Ok(UpdateOutcome::Changed),
+            "{field:?}"
+        );
         assert!(provisioning.missing_fields().contains(&field), "{field:?}");
-        assert_eq!(provisioning.stage(field, b""), Ok(UpdateOutcome::Unchanged), "{field:?}");
+        assert_eq!(
+            provisioning.stage(field, b""),
+            Ok(UpdateOutcome::Unchanged),
+            "{field:?}"
+        );
     }
 }
 
@@ -363,7 +391,10 @@ fn req_ent_001_the_status_names_the_first_credential_problem() {
 #[test]
 fn req_ent_002_a_weak_key_or_passphrase_is_refused() {
     let (mut weak_key, _vault) = enterprise_staged("wpa3-enterprise");
-    assert_eq!(weak_key.stage(ConfigField::Key, b""), Ok(UpdateOutcome::Changed));
+    assert_eq!(
+        weak_key.stage(ConfigField::Key, b""),
+        Ok(UpdateOutcome::Changed)
+    );
     for chunk in chunks(&pki::key_aes128(), 200) {
         stage_text(&mut weak_key, ConfigField::Key, chunk);
     }
@@ -462,7 +493,14 @@ fn req_ent_003_a_stored_enterprise_configuration_with_a_bad_part_is_faulted() {
     let record = sealed_record(&committed);
     let chain = normalize_pem(&pki::chain_good());
     let leaf_only = normalize_pem(pki::LEAF);
-    let good = stored_enterprise_values(SSID, "wpa3-enterprise", HTTPS_URL, IDENTITY, &chain, &record);
+    let good = stored_enterprise_values(
+        SSID,
+        "wpa3-enterprise",
+        HTTPS_URL,
+        IDENTITY,
+        &chain,
+        &record,
+    );
     assert_eq!(
         Provisioning::from_stored_values(&good).state(),
         ProvisioningState::Locked
@@ -471,16 +509,76 @@ fn req_ent_003_a_stored_enterprise_configuration_with_a_bad_part_is_faulted() {
     bad_magic[0] ^= 0xff;
     let truncated = record[..record.len() - 1].to_vec();
     let broken: [(&str, StoredValues<'_>); 10] = [
-        ("no identity", StoredValues { identity: None, ..good }),
-        ("no chain", StoredValues { chain_pem: None, ..good }),
-        ("no sealed key", StoredValues { sealed_key: None, ..good }),
-        ("leaf only", StoredValues { chain_pem: Some(&leaf_only), ..good }),
-        ("damaged record magic", StoredValues { sealed_key: Some(&bad_magic), ..good }),
-        ("truncated record", StoredValues { sealed_key: Some(&truncated), ..good }),
-        ("the vault lost the KEK", StoredValues { kek_present: false, ..good }),
-        ("both kinds of secret", StoredValues { password: Some("a-wifi-passphrase"), ..good }),
-        ("unknown mode", StoredValues { mode: Some("wpa4-enterprise"), ..good }),
-        ("empty record", StoredValues { sealed_key: Some(&[]), ..good }),
+        (
+            "no identity",
+            StoredValues {
+                identity: None,
+                ..good
+            },
+        ),
+        (
+            "no chain",
+            StoredValues {
+                chain_pem: None,
+                ..good
+            },
+        ),
+        (
+            "no sealed key",
+            StoredValues {
+                sealed_key: None,
+                ..good
+            },
+        ),
+        (
+            "leaf only",
+            StoredValues {
+                chain_pem: Some(&leaf_only),
+                ..good
+            },
+        ),
+        (
+            "damaged record magic",
+            StoredValues {
+                sealed_key: Some(&bad_magic),
+                ..good
+            },
+        ),
+        (
+            "truncated record",
+            StoredValues {
+                sealed_key: Some(&truncated),
+                ..good
+            },
+        ),
+        (
+            "the vault lost the KEK",
+            StoredValues {
+                kek_present: false,
+                ..good
+            },
+        ),
+        (
+            "both kinds of secret",
+            StoredValues {
+                password: Some("a-wifi-passphrase"),
+                ..good
+            },
+        ),
+        (
+            "unknown mode",
+            StoredValues {
+                mode: Some("wpa4-enterprise"),
+                ..good
+            },
+        ),
+        (
+            "empty record",
+            StoredValues {
+                sealed_key: Some(&[]),
+                ..good
+            },
+        ),
     ];
     for (name, values) in broken {
         let provisioning = Provisioning::from_stored_values(&values);
@@ -508,9 +606,18 @@ fn req_ent_003_stored_personal_values_with_enterprise_leftovers_are_faulted() {
         ProvisioningState::Locked
     );
     for leftover in [
-        StoredValues { identity: Some(IDENTITY), ..personal },
-        StoredValues { chain_pem: Some(&chain), ..personal },
-        StoredValues { sealed_key: Some(&record), ..personal },
+        StoredValues {
+            identity: Some(IDENTITY),
+            ..personal
+        },
+        StoredValues {
+            chain_pem: Some(&chain),
+            ..personal
+        },
+        StoredValues {
+            sealed_key: Some(&record),
+            ..personal
+        },
     ] {
         assert_eq!(
             Provisioning::from_stored_values(&leftover).state(),
@@ -565,7 +672,10 @@ fn req_ent_003_debug_output_never_shows_the_key_or_the_passphrase() {
     let committed = format!("{provisioning:?} {:?}", provisioning.config());
     assert!(!committed.contains(pki::PASSPHRASE), "{committed}");
     assert!(!committed.contains(key_line), "{committed}");
-    assert!(!committed.contains(&pki::KEY_GOOD_DER_HEX[..24]), "{committed}");
+    assert!(
+        !committed.contains(&pki::KEY_GOOD_DER_HEX[..24]),
+        "{committed}"
+    );
     assert!(committed.contains(IDENTITY), "{committed}");
     assert!(committed.contains("chain_bytes"), "{committed}");
     assert!(committed.contains("sealed_key_bytes"), "{committed}");
@@ -585,7 +695,10 @@ fn req_ent_004_the_issuing_cas_are_the_trust_anchors_and_the_chain_is_the_client
     let client = enterprise.client_certificate_pem();
     let authorities = enterprise.ca_pem();
     assert_eq!(client.matches("-----BEGIN CERTIFICATE-----").count(), 3);
-    assert_eq!(authorities.matches("-----BEGIN CERTIFICATE-----").count(), 2);
+    assert_eq!(
+        authorities.matches("-----BEGIN CERTIFICATE-----").count(),
+        2
+    );
     assert!(client.starts_with(&normalize_pem(pki::LEAF)));
     assert!(client.ends_with(authorities));
     assert!(!authorities.contains(normalize_pem(pki::LEAF).lines().nth(1).unwrap_or("x")));

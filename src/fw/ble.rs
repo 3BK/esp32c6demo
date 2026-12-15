@@ -88,7 +88,10 @@ fn characteristic_of(server: &Server<'_>, handle: u16) -> Option<Characteristic>
         (svc.identity.handle, Characteristic::Identity),
         (svc.enterprise_chain.handle, Characteristic::EnterpriseChain),
         (svc.enterprise_key.handle, Characteristic::EnterpriseKey),
-        (svc.enterprise_key_passphrase.handle, Characteristic::EnterpriseKeyPassphrase),
+        (
+            svc.enterprise_key_passphrase.handle,
+            Characteristic::EnterpriseKeyPassphrase,
+        ),
         (svc.enterprise_kek.handle, Characteristic::EnterpriseKek),
     ]
     .into_iter()
@@ -133,9 +136,14 @@ async fn handle_write(
             let mut vault = shared.vault.lock().await;
             let mut store = shared.store.lock().await;
             let protection = prov.key_protection();
-            handle_write_with_vault(&mut prov, &mut *vault, link, characteristic, data, |config| {
-                persist_config(&mut store, config, protection)
-            })
+            handle_write_with_vault(
+                &mut prov,
+                &mut *vault,
+                link,
+                characteristic,
+                data,
+                |config| persist_config(&mut store, config, protection),
+            )
         }
         WritePlan::Commit => stepped_commit(shared).await,
     };
@@ -228,7 +236,10 @@ async fn serve<P: PacketPool>(
             }
             GattConnectionEvent::PassKeyDisplay(passkey) => announce_passkey(passkey.value()),
             GattConnectionEvent::PairingComplete { security_level, .. } => {
-                scope.mark_secure(matches!(security_level, SecurityLevel::EncryptedAuthenticated));
+                scope.mark_secure(matches!(
+                    security_level,
+                    SecurityLevel::EncryptedAuthenticated
+                ));
             }
             GattConnectionEvent::Gatt { event } => {
                 let link = link_of(conn);
@@ -236,7 +247,8 @@ async fn serve<P: PacketPool>(
                 match event {
                     GattEvent::Read(read) => {
                         let allowed = link.is_secure()
-                            && characteristic_of(server, read.handle()) == Some(Characteristic::Status);
+                            && characteristic_of(server, read.handle())
+                                == Some(Characteristic::Status);
                         let reply = if allowed {
                             read.accept()
                         } else {

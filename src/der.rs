@@ -399,7 +399,9 @@ pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
     let mut fields = Reader::new(info.value);
     let version = fields.expect(TAG_INTEGER).ok_or(EcKeyError::Structure)?;
     let algorithm = fields.expect(TAG_SEQUENCE).ok_or(EcKeyError::Structure)?;
-    let private = fields.expect(TAG_OCTET_STRING).ok_or(EcKeyError::Structure)?;
+    let private = fields
+        .expect(TAG_OCTET_STRING)
+        .ok_or(EcKeyError::Structure)?;
     if version.value != [0u8] {
         return Err(EcKeyError::Structure);
     }
@@ -410,7 +412,9 @@ pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
         _ => return Err(EcKeyError::Structure),
     }
     let mut algorithm_fields = Reader::new(algorithm.value);
-    let algorithm_oid = algorithm_fields.expect(TAG_OID).ok_or(EcKeyError::Structure)?;
+    let algorithm_oid = algorithm_fields
+        .expect(TAG_OID)
+        .ok_or(EcKeyError::Structure)?;
     if algorithm_oid.value != OID_EC_PUBLIC_KEY {
         return Err(EcKeyError::Curve);
     }
@@ -427,7 +431,9 @@ pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
     }
     let mut ec_fields = Reader::new(ec_key.value);
     let ec_version = ec_fields.expect(TAG_INTEGER).ok_or(EcKeyError::Structure)?;
-    let scalar = ec_fields.expect(TAG_OCTET_STRING).ok_or(EcKeyError::Structure)?;
+    let scalar = ec_fields
+        .expect(TAG_OCTET_STRING)
+        .ok_or(EcKeyError::Structure)?;
     if ec_version.value != [1u8] || scalar.value.len() != P384_SCALAR_BYTES {
         return Err(EcKeyError::Structure);
     }
@@ -435,7 +441,9 @@ pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
     while let Some(item) = ec_fields.next() {
         if item.tag == TAG_VERSION {
             // [0] parameters: must name secp384r1 again.
-            let named = Reader::new(item.value).expect(TAG_OID).ok_or(EcKeyError::Structure)?;
+            let named = Reader::new(item.value)
+                .expect(TAG_OID)
+                .ok_or(EcKeyError::Structure)?;
             if named.value != OID_SECP384R1 {
                 return Err(EcKeyError::Curve);
             }
@@ -444,7 +452,9 @@ pub fn parse_pkcs8_ec_key(der: &[u8]) -> Result<EcPrivateKey<'_>, EcKeyError> {
                 .expect(TAG_BIT_STRING)
                 .ok_or(EcKeyError::Structure)?;
             match bits.value.split_first() {
-                Some((&0, point)) if point.len() == P384_POINT_BYTES && point.first() == Some(&4) => {
+                Some((&0, point))
+                    if point.len() == P384_POINT_BYTES && point.first() == Some(&4) =>
+                {
                     public_point = Some(point);
                 }
                 _ => return Err(EcKeyError::Structure),

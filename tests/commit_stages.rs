@@ -19,9 +19,11 @@ fn stepped(provisioning: &mut esp32c6_embassy_demo::config::Provisioning, vault:
         slices += 1;
     }
     assert!(slices > 0);
-    assert!(provisioning
-        .commit_prepared(vault, prepared, |_| Ok::<(), ()>(()))
-        .is_ok());
+    assert!(
+        provisioning
+            .commit_prepared(vault, prepared, |_| Ok::<(), ()>(()))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -45,9 +47,11 @@ fn req_emb_002_a_personal_commit_has_nothing_to_compute() {
     assert!(!prepared.is_enterprise());
     assert_eq!(prepared.remaining_iterations(), 0);
     assert!(prepared.step(1));
-    assert!(provisioning
-        .commit_prepared(&mut FakeVault::new(), prepared, |_| Ok::<(), ()>(()))
-        .is_ok());
+    assert!(
+        provisioning
+            .commit_prepared(&mut FakeVault::new(), prepared, |_| Ok::<(), ()>(()))
+            .is_ok()
+    );
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
 }
 
@@ -91,7 +95,10 @@ fn req_emb_002_a_write_between_the_stages_refuses_the_commit() {
     let result = provisioning.commit_prepared(&mut vault, prepared, |_| Ok::<(), ()>(()));
     assert_eq!(result, Err(CommitError::Rejected(ConfigError::Incomplete)));
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
-    assert_eq!(vault.seals, 0, "the KEK was not used for values that changed");
+    assert_eq!(
+        vault.seals, 0,
+        "the KEK was not used for values that changed"
+    );
     assert!(provisioning.kek_ready());
 }
 
@@ -124,17 +131,31 @@ fn req_emb_002_an_unfinished_prepared_commit_is_refused() {
 #[test]
 fn req_emb_002_a_wrong_passphrase_is_refused_at_the_last_stage_and_costs_nothing() {
     let (mut provisioning, mut vault) = enterprise_staged("wpa3-enterprise");
-    stage_text(&mut provisioning, ConfigField::KeyPassphrase, "wrong-passphrase-x");
+    stage_text(
+        &mut provisioning,
+        ConfigField::KeyPassphrase,
+        "wrong-passphrase-x",
+    );
     let Ok(mut prepared) = provisioning.begin_commit() else {
         panic!("the PEM envelope is fine; only the passphrase is wrong");
     };
     prepared.step(u32::MAX);
     let result = provisioning.commit_prepared(&mut vault, prepared, |_| Ok::<(), ()>(()));
-    assert_eq!(result, Err(CommitError::Rejected(ConfigError::KeyPassphrase)));
-    assert_eq!(vault.seals, 0, "a refusal before the vault must not use the KEK");
+    assert_eq!(
+        result,
+        Err(CommitError::Rejected(ConfigError::KeyPassphrase))
+    );
+    assert_eq!(
+        vault.seals, 0,
+        "a refusal before the vault must not use the KEK"
+    );
     assert!(provisioning.kek_ready());
     // The client corrects it and commits again on the same KEK.
-    stage_text(&mut provisioning, ConfigField::KeyPassphrase, pki::PASSPHRASE);
+    stage_text(
+        &mut provisioning,
+        ConfigField::KeyPassphrase,
+        pki::PASSPHRASE,
+    );
     stepped(&mut provisioning, &mut vault);
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
 }
@@ -142,12 +163,18 @@ fn req_emb_002_a_wrong_passphrase_is_refused_at_the_last_stage_and_costs_nothing
 #[test]
 fn req_emb_002_begin_commit_reports_what_prepare_commit_reports() {
     let mut provisioning = enterprise_ready();
-    assert_eq!(provisioning.begin_commit().err(), Some(ConfigError::Incomplete));
+    assert_eq!(
+        provisioning.begin_commit().err(),
+        Some(ConfigError::Incomplete)
+    );
     let mut vault = FakeVault::new();
     with_kek(&mut provisioning, &mut vault);
     stage_text(&mut provisioning, ConfigField::Mode, "wpa3-enterprise");
     stage_text(&mut provisioning, ConfigField::Password, &passphrase(12));
-    assert_eq!(provisioning.begin_commit().err(), Some(ConfigError::CredentialMix));
+    assert_eq!(
+        provisioning.begin_commit().err(),
+        Some(ConfigError::CredentialMix)
+    );
 }
 
 #[test]
@@ -162,7 +189,11 @@ fn req_emb_002_the_generation_moves_with_every_change_and_only_then() {
     stage_text(&mut provisioning, ConfigField::Ssid, SSID);
     assert_eq!(provisioning.generation(), after_stage);
     // A refused write is not a change.
-    assert!(provisioning.stage(ConfigField::Ssid, &[0xff, 0xfe]).is_err());
+    assert!(
+        provisioning
+            .stage(ConfigField::Ssid, &[0xff, 0xfe])
+            .is_err()
+    );
     assert_eq!(provisioning.generation(), after_stage);
     stage_text(&mut provisioning, ConfigField::Mode, "wpa3-enterprise");
     let before_kek = provisioning.generation();

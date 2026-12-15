@@ -388,7 +388,9 @@ pub fn commit_outcome<E>(result: Result<(), CommitError<E>>) -> WriteOutcome {
     match result {
         Ok(()) => WriteOutcome::Committed,
         Err(CommitError::Rejected(error)) => config_rejection(error),
-        Err(CommitError::Persist(_)) => reject(AttError::PERSIST_FAILED, RejectReason::PersistFailed),
+        Err(CommitError::Persist(_)) => {
+            reject(AttError::PERSIST_FAILED, RejectReason::PersistFailed)
+        }
     }
 }
 

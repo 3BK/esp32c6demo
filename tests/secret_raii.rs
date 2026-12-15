@@ -237,7 +237,10 @@ fn req_raii_002_the_secret_normaliser_is_built_in_one_allocation() {
 fn req_raii_001_secret_bytes_never_show_their_value() {
     let secret = SecretBytes::from_slice(&[0xde, 0xad, 0xbe, 0xef]);
     let rendered = format!("{secret:?}");
-    assert!(!rendered.contains("dead") && !rendered.contains("222"), "{rendered}");
+    assert!(
+        !rendered.contains("dead") && !rendered.contains("222"),
+        "{rendered}"
+    );
     assert!(rendered.contains("redacted"), "{rendered}");
 }
 
@@ -252,10 +255,18 @@ fn req_raii_001_secret_bytes_clear_truncate_and_compare() {
     secret.truncate(4);
     assert_eq!(secret.as_slice(), b"0123");
     secret.truncate(40);
-    assert_eq!(secret.as_slice(), b"0123", "truncating beyond the length changes nothing");
+    assert_eq!(
+        secret.as_slice(),
+        b"0123",
+        "truncating beyond the length changes nothing"
+    );
     secret.clear();
     assert!(secret.is_empty());
-    assert_eq!(secret.capacity(), capacity, "the allocation is kept so the next secret never moves");
+    assert_eq!(
+        secret.capacity(),
+        capacity,
+        "the allocation is kept so the next secret never moves"
+    );
     assert_eq!(SecretBytes::new(), SecretBytes::default());
 }
 

@@ -10,15 +10,27 @@ fn parts(url: &str) -> Option<UrlParts<'_>> {
 fn req_tel_003_host_port_and_path_are_split() {
     assert_eq!(
         parts("https://telemetry.example.test/ingest"),
-        Some(UrlParts { host: "telemetry.example.test", port: 443, path: "/ingest" })
+        Some(UrlParts {
+            host: "telemetry.example.test",
+            port: 443,
+            path: "/ingest"
+        })
     );
     assert_eq!(
         parts("https://telemetry.example.test:8443/v1/ingest?x=1"),
-        Some(UrlParts { host: "telemetry.example.test", port: 8443, path: "/v1/ingest?x=1" })
+        Some(UrlParts {
+            host: "telemetry.example.test",
+            port: 8443,
+            path: "/v1/ingest?x=1"
+        })
     );
     assert_eq!(
         parts("HTTPS://Telemetry.Example.Test"),
-        Some(UrlParts { host: "Telemetry.Example.Test", port: 443, path: "/" })
+        Some(UrlParts {
+            host: "Telemetry.Example.Test",
+            port: 443,
+            path: "/"
+        })
     );
 }
 
@@ -26,11 +38,19 @@ fn req_tel_003_host_port_and_path_are_split() {
 fn req_tel_003_an_ipv6_literal_loses_its_brackets() {
     assert_eq!(
         parts("https://[2001:db8::1]:8443/ingest"),
-        Some(UrlParts { host: "2001:db8::1", port: 8443, path: "/ingest" })
+        Some(UrlParts {
+            host: "2001:db8::1",
+            port: 8443,
+            path: "/ingest"
+        })
     );
     assert_eq!(
         parts("https://[2001:db8::1]/ingest"),
-        Some(UrlParts { host: "2001:db8::1", port: 443, path: "/ingest" })
+        Some(UrlParts {
+            host: "2001:db8::1",
+            port: 443,
+            path: "/ingest"
+        })
     );
 }
 

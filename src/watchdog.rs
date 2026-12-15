@@ -29,7 +29,13 @@ pub enum Task {
 
 impl Task {
     /// Every supervised task.
-    pub const ALL: [Self; 5] = [Self::Control, Self::Ble, Self::Wifi, Self::Telemetry, Self::Hmi];
+    pub const ALL: [Self; 5] = [
+        Self::Control,
+        Self::Ble,
+        Self::Wifi,
+        Self::Telemetry,
+        Self::Hmi,
+    ];
 
     /// Short name for logs.
     #[must_use]

@@ -5,8 +5,7 @@ mod common;
 
 use common::vault::FakeVault;
 use common::{
-    HTTPS_URL, IDENTITY, SECURE, SSID, chunks, enterprise_ready, locked, passphrase, pki,
-    stage_all,
+    HTTPS_URL, IDENTITY, SECURE, SSID, chunks, enterprise_ready, locked, passphrase, pki, stage_all,
 };
 use esp32c6_embassy_demo::config::{ConfigError, Provisioning, ProvisioningState};
 use esp32c6_embassy_demo::contract::{
@@ -14,11 +13,11 @@ use esp32c6_embassy_demo::contract::{
     ATT_INSUFFICIENT_AUTHENTICATION, ATT_INSUFFICIENT_ENCRYPTION, ATT_INVALID_VALUE_LENGTH,
     ATT_WRITE_NOT_PERMITTED, MAX_WRITE_BYTES,
 };
-use esp32c6_embassy_demo::keystore::{KeyProtection, required_key_protection};
 use esp32c6_embassy_demo::gatt::{
     AttError, Characteristic, LinkSecurity, RejectReason, Rejection, WriteOutcome, handle_write,
     handle_write_with_vault, parse_uuid128_le,
 };
+use esp32c6_embassy_demo::keystore::{KeyProtection, required_key_protection};
 
 fn write(
     provisioning: &mut Provisioning,
@@ -428,27 +427,60 @@ fn req_gatt_002_enterprise_credentials_go_through_the_profile_in_chunks() {
     let staged = WriteOutcome::Staged { changed: true };
     // The KEK first: the vault draws it, nothing is returned to the client.
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         WriteOutcome::KekCreated
     );
-    assert_eq!(write_v(&mut provisioning, &mut vault, Characteristic::Ssid, SSID.as_bytes()), staged);
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::Mode, b"wpa3-enterprise"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Ssid,
+            SSID.as_bytes()
+        ),
         staged
     );
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::Identity, IDENTITY.as_bytes()),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Mode,
+            b"wpa3-enterprise"
+        ),
+        staged
+    );
+    assert_eq!(
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Identity,
+            IDENTITY.as_bytes()
+        ),
         staged
     );
     for chunk in chunks(&pki::chain_good(), 180) {
         assert_eq!(
-            write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseChain, chunk.as_bytes()),
+            write_v(
+                &mut provisioning,
+                &mut vault,
+                Characteristic::EnterpriseChain,
+                chunk.as_bytes()
+            ),
             staged
         );
     }
     for chunk in chunks(&pki::key_good(), 180) {
         assert_eq!(
-            write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKey, chunk.as_bytes()),
+            write_v(
+                &mut provisioning,
+                &mut vault,
+                Characteristic::EnterpriseKey,
+                chunk.as_bytes()
+            ),
             staged
         );
     }
@@ -462,11 +494,21 @@ fn req_gatt_002_enterprise_credentials_go_through_the_profile_in_chunks() {
         staged
     );
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::TelemetryUrl, HTTPS_URL.as_bytes()),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::TelemetryUrl,
+            HTTPS_URL.as_bytes()
+        ),
         staged
     );
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::Commit, b"commit"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Commit,
+            b"commit"
+        ),
         WriteOutcome::Committed
     );
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
@@ -479,19 +521,34 @@ fn req_vault_001_kek_init_through_the_profile() {
     // The command is exact.
     for bad in [&b"KEK-INIT"[..], b"kek-init\n", b"kek", b"", b"commit"] {
         assert_eq!(
-            write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, bad),
+            write_v(
+                &mut provisioning,
+                &mut vault,
+                Characteristic::EnterpriseKek,
+                bad
+            ),
             rejected(ATT_APP_BAD_COMMAND, RejectReason::BadCommand),
             "{bad:?}"
         );
     }
     assert_eq!(vault.generated, 0);
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         WriteOutcome::KekCreated
     );
     // A second kek-init in the same connection is refused with its own code.
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         rejected(157, RejectReason::Config(ConfigError::KekExists))
     );
     // On an insecure link nothing is looked at.
@@ -504,7 +561,10 @@ fn req_vault_001_kek_init_through_the_profile() {
         b"kek-init",
         |_| Ok::<(), ()>(()),
     );
-    assert_eq!(outcome, rejected(ATT_INSUFFICIENT_ENCRYPTION, RejectReason::InsecureLink));
+    assert_eq!(
+        outcome,
+        rejected(ATT_INSUFFICIENT_ENCRYPTION, RejectReason::InsecureLink)
+    );
     assert!(!fresh.kek_ready());
 }
 
@@ -512,12 +572,21 @@ fn req_vault_001_kek_init_through_the_profile() {
 fn req_vault_001_without_a_vault_the_profile_answers_with_the_vault_error() {
     let mut provisioning = enterprise_ready();
     assert_eq!(
-        write(&mut provisioning, Characteristic::EnterpriseKek, b"kek-init"),
+        write(
+            &mut provisioning,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         rejected(158, RejectReason::Config(ConfigError::Vault))
     );
     let mut absent = FakeVault::absent();
     assert_eq!(
-        write_v(&mut provisioning, &mut absent, Characteristic::EnterpriseKek, b"kek-init"),
+        write_v(
+            &mut provisioning,
+            &mut absent,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         rejected(158, RejectReason::Config(ConfigError::Vault))
     );
     assert!(!provisioning.kek_ready());
@@ -527,24 +596,47 @@ fn req_vault_001_without_a_vault_the_profile_answers_with_the_vault_error() {
 fn req_vault_004_a_wrong_key_passphrase_names_its_own_att_code_at_the_commit() {
     let mut provisioning = enterprise_ready();
     let mut vault = FakeVault::new();
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init");
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::EnterpriseKek,
+        b"kek-init",
+    );
     for (characteristic, data) in [
         (Characteristic::Ssid, SSID.as_bytes().to_vec()),
         (Characteristic::Mode, b"wpa3-enterprise".to_vec()),
         (Characteristic::Identity, IDENTITY.as_bytes().to_vec()),
-        (Characteristic::EnterpriseKeyPassphrase, b"not-the-right-passphrase".to_vec()),
+        (
+            Characteristic::EnterpriseKeyPassphrase,
+            b"not-the-right-passphrase".to_vec(),
+        ),
         (Characteristic::TelemetryUrl, HTTPS_URL.as_bytes().to_vec()),
     ] {
         let _ = write_v(&mut provisioning, &mut vault, characteristic, &data);
     }
     for chunk in chunks(&pki::chain_good(), 180) {
-        let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseChain, chunk.as_bytes());
+        let _ = write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseChain,
+            chunk.as_bytes(),
+        );
     }
     for chunk in chunks(&pki::key_good(), 180) {
-        let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKey, chunk.as_bytes());
+        let _ = write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKey,
+            chunk.as_bytes(),
+        );
     }
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::Commit, b"commit"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Commit,
+            b"commit"
+        ),
         rejected(154, RejectReason::Config(ConfigError::KeyPassphrase))
     );
     assert_eq!(vault.seals, 0);
@@ -596,15 +688,45 @@ fn req_gatt_002_enterprise_problems_become_distinct_att_codes() {
 fn req_gatt_002_a_commit_with_bad_credentials_names_the_problem() {
     let mut provisioning = enterprise_ready();
     let mut vault = FakeVault::new();
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init");
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::Ssid, SSID.as_bytes());
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::Mode, b"wpa3-enterprise");
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::Identity, IDENTITY.as_bytes());
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::EnterpriseKek,
+        b"kek-init",
+    );
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::Ssid,
+        SSID.as_bytes(),
+    );
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::Mode,
+        b"wpa3-enterprise",
+    );
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::Identity,
+        IDENTITY.as_bytes(),
+    );
     for chunk in chunks(&[pki::P256_LEAF, pki::P256_ROOT].concat(), 180) {
-        let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseChain, chunk.as_bytes());
+        let _ = write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseChain,
+            chunk.as_bytes(),
+        );
     }
     for chunk in chunks(&pki::key_good(), 180) {
-        let _ = write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKey, chunk.as_bytes());
+        let _ = write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKey,
+            chunk.as_bytes(),
+        );
     }
     let _ = write_v(
         &mut provisioning,
@@ -612,9 +734,19 @@ fn req_gatt_002_a_commit_with_bad_credentials_names_the_problem() {
         Characteristic::EnterpriseKeyPassphrase,
         pki::PASSPHRASE.as_bytes(),
     );
-    let _ = write_v(&mut provisioning, &mut vault, Characteristic::TelemetryUrl, HTTPS_URL.as_bytes());
+    let _ = write_v(
+        &mut provisioning,
+        &mut vault,
+        Characteristic::TelemetryUrl,
+        HTTPS_URL.as_bytes(),
+    );
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::Commit, b"commit"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::Commit,
+            b"commit"
+        ),
         rejected(150, RejectReason::Config(ConfigError::CertNotP384))
     );
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
@@ -698,7 +830,12 @@ fn req_key_001_the_profile_refuses_enterprise_material_when_the_key_store_is_too
     );
     let mut vault = FakeVault::new();
     assert_eq!(
-        write_v(&mut provisioning, &mut vault, Characteristic::EnterpriseKek, b"kek-init"),
+        write_v(
+            &mut provisioning,
+            &mut vault,
+            Characteristic::EnterpriseKek,
+            b"kek-init"
+        ),
         rejected(156, RejectReason::Config(ConfigError::KeyStoreInsufficient))
     );
     assert_eq!(vault.generated, 0);

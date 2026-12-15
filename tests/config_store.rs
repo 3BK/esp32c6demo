@@ -82,12 +82,27 @@ fn req_store_001_an_enterprise_configuration_holds_neither_the_key_nor_its_passp
     assert_eq!(persist(&mut store, &config), Ok(()));
     let chip = store.into_flash();
     let identity = b"device-0001@example.test";
-    assert!(chip.contains(identity), "the identity is public and is stored");
-    assert!(chip.contains(b"BEGIN CERTIFICATE"), "the chain is public and is stored");
-    assert!(!chip.contains(pki::PASSPHRASE.as_bytes()), "the key passphrase must never reach flash");
+    assert!(
+        chip.contains(identity),
+        "the identity is public and is stored"
+    );
+    assert!(
+        chip.contains(b"BEGIN CERTIFICATE"),
+        "the chain is public and is stored"
+    );
+    assert!(
+        !chip.contains(pki::PASSPHRASE.as_bytes()),
+        "the key passphrase must never reach flash"
+    );
     let der = common::hex(pki::KEY_GOOD_DER_HEX);
-    assert!(!chip.contains(&der[10..40]), "the plain key must never reach flash");
-    assert!(!chip.contains(b"ENCRYPTED"), "the uploaded PEM must never reach flash");
+    assert!(
+        !chip.contains(&der[10..40]),
+        "the plain key must never reach flash"
+    );
+    assert!(
+        !chip.contains(b"ENCRYPTED"),
+        "the uploaded PEM must never reach flash"
+    );
     let reopened = open(chip);
     let provisioning = loaded(&reopened);
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
@@ -119,7 +134,11 @@ fn req_store_001_the_image_holds_only_known_keys_and_removes_cleanly() {
     image.remove("nonsense");
     assert!(image.is_empty());
     assert_eq!(image.set("wifi_ssid", &[0xff, 0xfe]), Ok(()));
-    assert_eq!(image.get_str("wifi_ssid"), None, "bytes that are not UTF-8 are not text");
+    assert_eq!(
+        image.get_str("wifi_ssid"),
+        None,
+        "bytes that are not UTF-8 are not text"
+    );
     assert!(!format!("{image:?}").contains("wifi"));
 }
 
@@ -142,7 +161,8 @@ fn req_store_002_the_slots_alternate_and_the_newest_valid_one_wins() {
 }
 
 #[test]
-fn req_store_002_a_power_cut_at_every_flash_operation_leaves_the_old_configuration_or_the_new_one() {
+fn req_store_002_a_power_cut_at_every_flash_operation_leaves_the_old_configuration_or_the_new_one()
+{
     let old = personal();
     let (new, _vault) = enterprise();
     // Persisting needs three flash operations: erase, write, write the marker. Cut each, tearing it at
@@ -150,7 +170,11 @@ fn req_store_002_a_power_cut_at_every_flash_operation_leaves_the_old_configurati
     for operation in 0..4usize {
         for torn in [0usize, 4, 20, 200, 4096] {
             let mut store = open(flash());
-            assert_eq!(persist(&mut store, &old), Ok(()), "the old configuration is committed first");
+            assert_eq!(
+                persist(&mut store, &old),
+                Ok(()),
+                "the old configuration is committed first"
+            );
             let mut chip = store.into_flash();
             chip.power_cycle();
             chip.fail_at = Some(operation);
@@ -161,7 +185,11 @@ fn req_store_002_a_power_cut_at_every_flash_operation_leaves_the_old_configurati
             chip.power_cycle();
             let rebooted = open(chip);
             let provisioning = loaded(&rebooted);
-            assert_eq!(provisioning.state(), ProvisioningState::Locked, "op {operation} torn {torn}");
+            assert_eq!(
+                provisioning.state(),
+                ProvisioningState::Locked,
+                "op {operation} torn {torn}"
+            );
             // Losing power after the whole marker word reached the chip but before the call returned
             // leaves the new configuration valid: the marker is the commit point, and either side of
             // it is a complete configuration.
@@ -170,9 +198,16 @@ fn req_store_002_a_power_cut_at_every_flash_operation_leaves_the_old_configurati
                 assert_eq!(result, Ok(()));
                 assert_eq!(provisioning.config(), Some(&new));
             } else {
-                assert!(result.is_err(), "op {operation} torn {torn}: the cut must be reported");
+                assert!(
+                    result.is_err(),
+                    "op {operation} torn {torn}: the cut must be reported"
+                );
                 let expected = if marker_reached { &new } else { &old };
-                assert_eq!(provisioning.config(), Some(expected), "op {operation} torn {torn}");
+                assert_eq!(
+                    provisioning.config(),
+                    Some(expected),
+                    "op {operation} torn {torn}"
+                );
             }
         }
     }
@@ -209,7 +244,11 @@ fn req_store_003_a_damaged_slot_is_ignored_and_the_other_one_is_used() {
     chip.data[slot_offset(1) + 20 + 10] ^= 0x01;
     let provisioning = loaded(&open(chip));
     assert_eq!(provisioning.state(), ProvisioningState::Locked);
-    assert_eq!(provisioning.config(), Some(&first), "the older valid slot is used");
+    assert_eq!(
+        provisioning.config(),
+        Some(&first),
+        "the older valid slot is used"
+    );
 }
 
 #[test]
@@ -241,16 +280,28 @@ fn req_store_004_erase_all_makes_the_device_unprovisioned() {
     assert_eq!(store.erase_all(), Ok(()));
     assert_eq!(loaded(&store).state(), ProvisioningState::Unprovisioned);
     let chip = store.into_flash();
-    assert!(!chip.contains(passphrase(12).as_bytes()), "no passphrase is left in flash");
+    assert!(
+        !chip.contains(passphrase(12).as_bytes()),
+        "no passphrase is left in flash"
+    );
     assert!(!chip.contains(HTTPS_URL.as_bytes()));
-    assert_eq!(loaded(&open(chip)).state(), ProvisioningState::Unprovisioned);
+    assert_eq!(
+        loaded(&open(chip)).state(),
+        ProvisioningState::Unprovisioned
+    );
 }
 
 #[test]
 fn req_store_004_a_flash_that_does_not_suit_the_layout_is_refused() {
     // Misaligned base, and a chip too small for two slots.
-    assert!(matches!(ConfigStore::open(flash(), BASE + 4), Err(StoreError::Geometry)));
-    assert!(matches!(ConfigStore::open(RamFlash::new(0x4000), BASE), Err(StoreError::Geometry)));
+    assert!(matches!(
+        ConfigStore::open(flash(), BASE + 4),
+        Err(StoreError::Geometry)
+    ));
+    assert!(matches!(
+        ConfigStore::open(RamFlash::new(0x4000), BASE),
+        Err(StoreError::Geometry)
+    ));
     assert_eq!(<RamFlash as NorFlash>::ERASE_SIZE, 4096);
 }
 

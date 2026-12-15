@@ -5,8 +5,8 @@ mod common;
 
 use common::{hex_psk, passphrase};
 use esp32c6_embassy_demo::config::{
-    normalize_password, normalize_ssid, normalize_telemetry_url, validate_passphrase,
-    validate_passphrase_for_mode, validate_ssid, validate_telemetry_url, ConfigError, WifiMode,
+    ConfigError, WifiMode, normalize_password, normalize_ssid, normalize_telemetry_url,
+    validate_passphrase, validate_passphrase_for_mode, validate_ssid, validate_telemetry_url,
 };
 use esp32c6_embassy_demo::contract::{
     MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES, MIN_PASSPHRASE_BYTES,
@@ -34,7 +34,10 @@ fn req_prov_001_ssid_rejects_overlong_and_control_characters() {
         Err(ConfigError::SsidTooLong)
     );
     assert_eq!(validate_ssid("lab\nap"), Err(ConfigError::ControlCharacter));
-    assert_eq!(validate_ssid("lab\u{0}ap"), Err(ConfigError::ControlCharacter));
+    assert_eq!(
+        validate_ssid("lab\u{0}ap"),
+        Err(ConfigError::ControlCharacter)
+    );
 }
 
 #[test]
@@ -46,8 +49,14 @@ fn req_prov_001_ssid_is_trimmed() {
 
 #[test]
 fn req_prov_002_passphrase_accepts_wpa_lengths_and_hex_psk() {
-    assert_eq!(validate_passphrase(&passphrase(MIN_PASSPHRASE_BYTES)), Ok(()));
-    assert_eq!(validate_passphrase(&passphrase(MAX_PASSPHRASE_BYTES)), Ok(()));
+    assert_eq!(
+        validate_passphrase(&passphrase(MIN_PASSPHRASE_BYTES)),
+        Ok(())
+    );
+    assert_eq!(
+        validate_passphrase(&passphrase(MAX_PASSPHRASE_BYTES)),
+        Ok(())
+    );
     assert_eq!(validate_passphrase(&hex_psk()), Ok(()));
     assert_eq!(validate_passphrase("with spaces ok"), Ok(()));
 }
@@ -159,7 +168,10 @@ fn req_prov_007_wpa3_rejects_a_raw_hex_key() {
         validate_passphrase_for_mode(WifiMode::Wpa3, &hex_psk()),
         Err(ConfigError::Wpa3Passphrase)
     );
-    assert_eq!(validate_passphrase_for_mode(WifiMode::Wpa2, &hex_psk()), Ok(()));
+    assert_eq!(
+        validate_passphrase_for_mode(WifiMode::Wpa2, &hex_psk()),
+        Ok(())
+    );
 }
 
 #[test]
@@ -202,7 +214,11 @@ fn req_prov_003_url_rejects_other_schemes_and_schemeless_input() {
         "telemetry.example.test/ingest",
         "//telemetry.example.test",
     ] {
-        assert_eq!(validate_telemetry_url(url), Err(ConfigError::UrlScheme), "{url}");
+        assert_eq!(
+            validate_telemetry_url(url),
+            Err(ConfigError::UrlScheme),
+            "{url}"
+        );
     }
 }
 

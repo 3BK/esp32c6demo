@@ -6,10 +6,10 @@
 //! UNVERIFIED names: `esp_hal::timer::timg::{MwdtStage, Wdt}` and the calls `set_timeout`, `enable`,
 //! `feed`, modelled on the esp-hal watchdog API (`TimerGroup::wdt`). The `Duration` is `esp_hal::time`'s.
 use embassy_time::{Duration, Timer};
-use esp32c6_embassy_demo::contract::{SUPERVISOR_PERIOD_MS, WATCHDOG_TIMEOUT_MS};
-use esp32c6_embassy_demo::watchdog::Verdict;
 use esp_hal::peripherals::TIMG0;
 use esp_hal::timer::timg::{MwdtStage, Wdt};
+use esp32c6_embassy_demo::contract::{SUPERVISOR_PERIOD_MS, WATCHDOG_TIMEOUT_MS};
+use esp32c6_embassy_demo::watchdog::Verdict;
 
 use super::shared::Shared;
 

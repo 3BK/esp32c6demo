@@ -316,7 +316,10 @@ fn req_prov_009_locked_device_rejects_all_writes_and_keeps_its_configuration() {
         (ConfigField::Ssid, b"another-ap"),
         (ConfigField::Password, b"another-passphrase"),
         (ConfigField::Mode, b"wpa2"),
-        (ConfigField::TelemetryUrl, b"https://other.example.test/ingest"),
+        (
+            ConfigField::TelemetryUrl,
+            b"https://other.example.test/ingest",
+        ),
     ];
     for (field, value) in attempts {
         // Even a valid value, and even the value already stored, is refused.

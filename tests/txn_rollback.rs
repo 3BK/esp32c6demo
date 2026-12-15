@@ -44,10 +44,14 @@ impl MemStore {
         self.writes.set(number + 1);
         if self.fail_write_number.get() == Some(number) {
             // A write that fails after storing something, as a flash error can.
-            self.map.borrow_mut().insert(key.to_string(), b"part".to_vec());
+            self.map
+                .borrow_mut()
+                .insert(key.to_string(), b"part".to_vec());
             return Err(StoreError("write failed"));
         }
-        self.map.borrow_mut().insert(key.to_string(), value.to_vec());
+        self.map
+            .borrow_mut()
+            .insert(key.to_string(), value.to_vec());
         Ok(())
     }
 }
@@ -116,7 +120,11 @@ fn req_raii_003_an_error_half_way_leaves_no_key_and_no_marker() {
             let mut transaction = Transaction::new(&store);
             write_commit(&mut transaction)
         };
-        assert_eq!(result, Err(StoreError("write failed")), "write {failing_write}");
+        assert_eq!(
+            result,
+            Err(StoreError("write failed")),
+            "write {failing_write}"
+        );
         // Including the partial value of the write that failed.
         assert!(
             store.keys().is_empty(),
@@ -130,7 +138,9 @@ fn req_raii_003_an_error_half_way_leaves_no_key_and_no_marker() {
 fn req_raii_003_an_early_return_rolls_back() {
     fn commit(store: &MemStore, give_up: bool) -> Result<(), &'static str> {
         let mut transaction = Transaction::new(store);
-        transaction.set_str("ent_key", "secret").map_err(|_| "write")?;
+        transaction
+            .set_str("ent_key", "secret")
+            .map_err(|_| "write")?;
         if give_up {
             return Err("read-back mismatch");
         }
@@ -142,7 +152,10 @@ fn req_raii_003_an_early_return_rolls_back() {
     assert_eq!(commit(&store, true), Err("read-back mismatch"));
     assert!(store.keys().is_empty());
     assert_eq!(commit(&store, false), Ok(()));
-    assert_eq!(store.keys(), vec!["ent_key".to_string(), "prov_done".to_string()]);
+    assert_eq!(
+        store.keys(),
+        vec!["ent_key".to_string(), "prov_done".to_string()]
+    );
 }
 
 #[test]
@@ -167,7 +180,11 @@ fn req_raii_003_stale_keys_are_removed_for_good_and_not_restored() {
         assert_eq!(transaction.set_str("ent_key", "secret"), Ok(()));
         // The commit is abandoned.
     }
-    assert!(store.keys().is_empty(), "the stale value must not come back: {:?}", store.keys());
+    assert!(
+        store.keys().is_empty(),
+        "the stale value must not come back: {:?}",
+        store.keys()
+    );
 }
 
 #[test]
@@ -176,7 +193,10 @@ fn req_raii_003_values_that_were_there_before_are_not_touched_by_a_clean_commit(
     let mut transaction = Transaction::new(&store);
     assert_eq!(transaction.set_str("ent_key", "secret"), Ok(()));
     transaction.finish();
-    assert_eq!(store.keys(), vec!["ent_key".to_string(), "telem_url".to_string()]);
+    assert_eq!(
+        store.keys(),
+        vec!["ent_key".to_string(), "telem_url".to_string()]
+    );
 }
 
 #[test]
@@ -222,7 +242,11 @@ fn req_raii_003_rollback_removes_the_newest_first() {
     }
     assert_eq!(
         *recorder.removed.borrow(),
-        vec!["prov_done".to_string(), "b_second".to_string(), "a_first".to_string()]
+        vec![
+            "prov_done".to_string(),
+            "b_second".to_string(),
+            "a_first".to_string()
+        ]
     );
 }
 

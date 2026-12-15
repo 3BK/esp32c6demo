@@ -60,7 +60,11 @@ pub async fn control_task(shared: &'static Shared) {
             )
         };
         let may_advertise = state == ProvisioningState::Unprovisioned
-            && shared.guard.lock().await.advertising_allowed(Shared::uptime_ms());
+            && shared
+                .guard
+                .lock()
+                .await
+                .advertising_allowed(Shared::uptime_ms());
         shared
             .advertise
             .store(may_advertise, core::sync::atomic::Ordering::Release);

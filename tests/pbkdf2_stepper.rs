@@ -28,7 +28,10 @@ fn run_in_slices(kind: HashKind, iterations: u32, slice: u32) -> (Vec<u8>, usize
 
 #[test]
 fn req_emb_001_stepping_gives_the_one_shot_result_for_every_slice_size() {
-    for (kind, expected) in [(HashKind::Sha384, SHA384_1000), (HashKind::Sha512, SHA512_1000)] {
+    for (kind, expected) in [
+        (HashKind::Sha384, SHA384_1000),
+        (HashKind::Sha512, SHA512_1000),
+    ] {
         for slice in [1u32, 2, 7, 64, 999, 1000, 5000, u32::MAX] {
             let (out, _) = run_in_slices(kind, 1000, slice);
             assert_eq!(out, hex(expected), "{kind:?} slice {slice}");
@@ -46,7 +49,10 @@ fn req_emb_001_a_step_runs_at_most_the_requested_iterations() {
     assert!(!block.is_done());
     assert!(!block.step(64));
     assert_eq!(block.remaining_iterations(), 999 - 64);
-    assert!(!block.step(0), "a zero-iteration step does no work and is not the end");
+    assert!(
+        !block.step(0),
+        "a zero-iteration step does no work and is not the end"
+    );
     assert_eq!(block.remaining_iterations(), 999 - 64);
     assert!(block.step(10_000));
     assert_eq!(block.remaining_iterations(), 0);
@@ -68,7 +74,10 @@ fn req_emb_001_finishing_early_writes_nothing() {
     block.step(10);
     let mut out = [0x5au8; 32];
     assert!(!block.finish(&mut out));
-    assert_eq!(out, [0x5au8; 32], "an unfinished block must not leak a partial key");
+    assert_eq!(
+        out, [0x5au8; 32],
+        "an unfinished block must not leak a partial key"
+    );
 }
 
 #[test]
@@ -78,7 +87,10 @@ fn req_emb_001_zero_iterations_count_as_one() {
     assert!(block.step(10));
     let mut out = vec![0u8; 32];
     assert!(block.finish(&mut out));
-    assert_eq!(out, hex("c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676"));
+    assert_eq!(
+        out,
+        hex("c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676")
+    );
 }
 
 #[test]
@@ -110,7 +122,10 @@ fn req_emb_001_the_key_file_decrypts_in_slices_to_the_der_openssl_writes() {
     while !job.step(64) {
         slices += 1;
     }
-    assert!(slices > 100, "10 000 iterations in slices of 64 are more than a hundred slices");
+    assert!(
+        slices > 100,
+        "10 000 iterations in slices of 64 are more than a hundred slices"
+    );
     let Ok(der) = job.finish() else {
         panic!("the right passphrase must decrypt");
     };

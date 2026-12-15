@@ -97,7 +97,11 @@ fn req_sta_001_an_enterprise_mode_reports_its_own_missing_fields() {
         "unprovisioned:missing:ssid,kek,identity,chain,key,keypass,url"
     );
     stage_text(&mut provisioning, ConfigField::Ssid, SSID);
-    stage_text(&mut provisioning, ConfigField::Identity, "device-0001@example.test");
+    stage_text(
+        &mut provisioning,
+        ConfigField::Identity,
+        "device-0001@example.test",
+    );
     assert_eq!(
         format_status(&provisioning, false, None),
         "unprovisioned:missing:kek,chain,key,keypass,url"
@@ -108,7 +112,11 @@ fn req_sta_001_an_enterprise_mode_reports_its_own_missing_fields() {
 fn req_sta_001_mixed_credentials_are_reported_as_such() {
     let mut provisioning = Provisioning::new();
     stage_all(&mut provisioning);
-    stage_text(&mut provisioning, ConfigField::Identity, "device-0001@example.test");
+    stage_text(
+        &mut provisioning,
+        ConfigField::Identity,
+        "device-0001@example.test",
+    );
     assert_eq!(
         format_status(&provisioning, false, None),
         "unprovisioned:invalid:credential-mix"

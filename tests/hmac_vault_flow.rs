@@ -36,7 +36,11 @@ struct SoftRoot(Rc<RefCell<RootState>>);
 
 impl SoftRoot {
     fn new(key: u8) -> Self {
-        Self(Rc::new(RefCell::new(RootState { key: [key; 32], available: true, inputs: Vec::new() })))
+        Self(Rc::new(RefCell::new(RootState {
+            key: [key; 32],
+            available: true,
+            inputs: Vec::new(),
+        })))
     }
 }
 
@@ -102,11 +106,17 @@ struct ScriptedEntropy {
 
 impl ScriptedEntropy {
     fn known_answer() -> Self {
-        Self { script: vec![vec![0x11; KEK_HANDLE_BYTES], vec![0x22; VAULT_IV_BYTES]], counter: 0 }
+        Self {
+            script: vec![vec![0x11; KEK_HANDLE_BYTES], vec![0x22; VAULT_IV_BYTES]],
+            counter: 0,
+        }
     }
 
     fn counting(start: u8) -> Self {
-        Self { script: Vec::new(), counter: start }
+        Self {
+            script: Vec::new(),
+            counter: start,
+        }
     }
 }
 
@@ -114,7 +124,11 @@ impl Entropy for ScriptedEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), VaultError> {
         if !self.script.is_empty() {
             let chunk = self.script.remove(0);
-            assert_eq!(chunk.len(), out.len(), "the vault asked for an unexpected amount of entropy");
+            assert_eq!(
+                chunk.len(),
+                out.len(),
+                "the vault asked for an unexpected amount of entropy"
+            );
             out.copy_from_slice(&chunk);
             return Ok(());
         }
@@ -136,7 +150,10 @@ struct Device {
 
 impl Device {
     fn new() -> Self {
-        Self { root: SoftRoot::new(0x42), slot: MemSlot::default() }
+        Self {
+            root: SoftRoot::new(0x42),
+            slot: MemSlot::default(),
+        }
     }
 
     /// A vault as it is after a (re)boot: no RAM state, the same eFuse key and flash.
@@ -187,7 +204,11 @@ fn req_vault_007_the_handle_reaches_flash_only_when_the_kek_has_encrypted() {
     let device = Device::new();
     let mut vault = device.boot(ScriptedEntropy::known_answer());
     assert_eq!(vault.generate_kek(), Ok(()));
-    assert_eq!(device.stores(), 0, "a connection that never commits costs no flash write");
+    assert_eq!(
+        device.stores(),
+        0,
+        "a connection that never commits costs no flash write"
+    );
     assert_eq!(device.handle(), None);
     assert!(vault.seal(PLAINTEXT).is_ok());
     assert_eq!(device.stores(), 1);
@@ -202,7 +223,10 @@ fn req_vault_007_a_kek_is_made_once_and_encrypts_once() {
     assert_eq!(vault.generate_kek(), Ok(()));
     assert_eq!(vault.generate_kek(), Err(VaultError::KekExists));
     assert!(vault.seal(PLAINTEXT).is_ok());
-    assert_eq!(vault.seal(b"another plaintext").err(), Some(VaultError::KekUsed));
+    assert_eq!(
+        vault.seal(b"another plaintext").err(),
+        Some(VaultError::KekUsed)
+    );
     // The KEK of a committed personality still blocks a second kek-init.
     assert_eq!(vault.generate_kek(), Err(VaultError::KekExists));
 }
@@ -234,12 +258,18 @@ fn req_vault_007_any_changed_byte_of_the_record_is_refused() {
     for index in 0..sealed.iv.len() {
         let mut iv = sealed.iv;
         iv[index] ^= 0x80;
-        assert_eq!(rebooted.open(&iv, &sealed.ciphertext, &sealed.tag).err(), Some(VaultError::Authentication));
+        assert_eq!(
+            rebooted.open(&iv, &sealed.ciphertext, &sealed.tag).err(),
+            Some(VaultError::Authentication)
+        );
     }
     for index in 0..sealed.tag.len() {
         let mut tag = sealed.tag;
         tag[index] ^= 0x01;
-        assert_eq!(rebooted.open(&sealed.iv, &sealed.ciphertext, &tag).err(), Some(VaultError::Authentication));
+        assert_eq!(
+            rebooted.open(&sealed.iv, &sealed.ciphertext, &tag).err(),
+            Some(VaultError::Authentication)
+        );
     }
 }
 
@@ -247,17 +277,24 @@ fn req_vault_007_any_changed_byte_of_the_record_is_refused() {
 fn req_vault_007_another_efuse_key_or_another_handle_cannot_open_the_record() {
     let (device, _vault, sealed) = sealed_vault();
     // The same flash on a board with a different eFuse key.
-    let other_board = Device { root: SoftRoot::new(0x43), slot: device.slot.clone() };
+    let other_board = Device {
+        root: SoftRoot::new(0x43),
+        slot: device.slot.clone(),
+    };
     let mut vault = other_board.boot(ScriptedEntropy::counting(0));
     assert_eq!(
-        vault.open(&sealed.iv, &sealed.ciphertext, &sealed.tag).err(),
+        vault
+            .open(&sealed.iv, &sealed.ciphertext, &sealed.tag)
+            .err(),
         Some(VaultError::Authentication)
     );
     // The same board with a different handle in the slot.
     device.slot.0.borrow_mut().handle = Some([0x12; KEK_HANDLE_BYTES]);
     let mut vault = device.boot(ScriptedEntropy::counting(0));
     assert_eq!(
-        vault.open(&sealed.iv, &sealed.ciphertext, &sealed.tag).err(),
+        vault
+            .open(&sealed.iv, &sealed.ciphertext, &sealed.tag)
+            .err(),
         Some(VaultError::Authentication)
     );
 }
@@ -285,7 +322,10 @@ fn req_vault_007_each_commit_has_its_own_kek_and_its_own_iv() {
     }
     let inputs = device.root.0.borrow().inputs.clone();
     assert_eq!(inputs.len(), 3);
-    assert!(inputs.windows(2).all(|pair| pair[0] != pair[1]), "a different KEK was derived each time");
+    assert!(
+        inputs.windows(2).all(|pair| pair[0] != pair[1]),
+        "a different KEK was derived each time"
+    );
 }
 
 #[test]
@@ -295,7 +335,11 @@ fn req_vault_007_a_slot_that_cannot_be_written_fails_the_seal_and_consumes_the_k
     let mut vault = device.boot(ScriptedEntropy::counting(0));
     assert_eq!(vault.generate_kek(), Ok(()));
     assert_eq!(vault.seal(PLAINTEXT).err(), Some(VaultError::Failed));
-    assert_eq!(vault.seal(PLAINTEXT).err(), Some(VaultError::KekUsed), "the KEK must not be reused after a failed seal");
+    assert_eq!(
+        vault.seal(PLAINTEXT).err(),
+        Some(VaultError::KekUsed),
+        "the KEK must not be reused after a failed seal"
+    );
     assert_eq!(device.handle(), None);
 }
 
@@ -307,8 +351,15 @@ fn req_vault_007_without_the_efuse_key_every_service_is_unavailable_but_a_reset_
     assert_eq!(vault.kek_present(), Err(VaultError::Unavailable));
     assert_eq!(vault.generate_kek(), Err(VaultError::Unavailable));
     assert_eq!(vault.seal(PLAINTEXT).err(), Some(VaultError::Unavailable));
-    assert_eq!(vault.open(&[0; VAULT_IV_BYTES], &[0; 8], &[0; 16]).err(), Some(VaultError::Unavailable));
-    assert_eq!(vault.clear_kek(), Ok(()), "a personality reset must work on a board without the key");
+    assert_eq!(
+        vault.open(&[0; VAULT_IV_BYTES], &[0; 8], &[0; 16]).err(),
+        Some(VaultError::Unavailable)
+    );
+    assert_eq!(
+        vault.clear_kek(),
+        Ok(()),
+        "a personality reset must work on a board without the key"
+    );
 }
 
 #[test]
@@ -317,9 +368,17 @@ fn req_vault_001_kek_present_reports_the_handle_not_the_key() {
     let mut vault = device.boot(ScriptedEntropy::counting(0));
     assert_eq!(vault.kek_present(), Ok(false));
     assert_eq!(vault.generate_kek(), Ok(()));
-    assert_eq!(vault.kek_present(), Ok(true), "a KEK of this connection counts");
+    assert_eq!(
+        vault.kek_present(),
+        Ok(true),
+        "a KEK of this connection counts"
+    );
     let mut rebooted = device.boot(ScriptedEntropy::counting(0));
-    assert_eq!(rebooted.kek_present(), Ok(false), "RAM is gone and nothing was committed");
+    assert_eq!(
+        rebooted.kek_present(),
+        Ok(false),
+        "RAM is gone and nothing was committed"
+    );
 }
 
 // --- REQ-VAULT-002, REQ-VAULT-006 -------------------------------------------------------------------------
@@ -331,7 +390,11 @@ fn req_vault_002_clearing_when_there_is_nothing_in_flash_costs_no_flash_cycle() 
     assert_eq!(vault.clear_kek(), Ok(()));
     assert_eq!(vault.generate_kek(), Ok(()));
     assert_eq!(vault.clear_kek(), Ok(()));
-    assert_eq!(device.erases(), 0, "a connection that ends without a commit must not erase a sector");
+    assert_eq!(
+        device.erases(),
+        0,
+        "a connection that ends without a commit must not erase a sector"
+    );
     assert_eq!(vault.kek_present(), Ok(false));
 }
 
@@ -342,13 +405,17 @@ fn req_vault_006_clearing_the_kek_erases_the_handle_and_the_record_can_never_be_
     assert_eq!(device.erases(), 1);
     assert_eq!(device.handle(), None);
     assert_eq!(
-        vault.open(&sealed.iv, &sealed.ciphertext, &sealed.tag).err(),
+        vault
+            .open(&sealed.iv, &sealed.ciphertext, &sealed.tag)
+            .err(),
         Some(VaultError::KekMissing)
     );
     // A new personality has a new handle, so it does not open the old record either.
     assert_eq!(vault.generate_kek(), Ok(()));
     assert_eq!(
-        vault.open(&sealed.iv, &sealed.ciphertext, &sealed.tag).err(),
+        vault
+            .open(&sealed.iv, &sealed.ciphertext, &sealed.tag)
+            .err(),
         Some(VaultError::Authentication)
     );
 }
@@ -387,10 +454,19 @@ fn req_vault_007_a_failed_persist_destroys_the_handle_that_was_written() {
     let mut provisioning = enterprise_ready();
     assert_eq!(provisioning.init_kek(&mut vault), Ok(()));
     stage_enterprise(&mut provisioning, "wpa2-enterprise");
-    let result = provisioning.commit_with_vault(&mut vault, |_| Err::<(), &str>("flash write failed"));
+    let result =
+        provisioning.commit_with_vault(&mut vault, |_| Err::<(), &str>("flash write failed"));
     assert!(result.is_err());
-    assert_eq!(device.stores(), 1, "the handle was written when the KEK encrypted");
-    assert_eq!(device.handle(), None, "and erased when the commit failed: no KEK outlives its commit");
+    assert_eq!(
+        device.stores(),
+        1,
+        "the handle was written when the KEK encrypted"
+    );
+    assert_eq!(
+        device.handle(),
+        None,
+        "and erased when the commit failed: no KEK outlives its commit"
+    );
     assert!(!provisioning.kek_ready());
     assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
 }
@@ -427,16 +503,23 @@ fn req_vault_007_erasing_the_sector_destroys_the_handle() {
     assert_eq!(slot.erase(), Ok(()));
     assert_eq!(slot.load(), Ok(None));
     let chip = slot.into_flash();
-    assert!(!chip.contains(&[0x5a; 8]), "no part of the handle is left in the chip");
+    assert!(
+        !chip.contains(&[0x5a; 8]),
+        "no part of the handle is left in the chip"
+    );
 }
 
 #[test]
 fn req_vault_007_a_torn_or_damaged_sector_holds_no_handle() {
     // Power lost after the handle but before the marker: operations are erase (0), body (1), marker (2).
     for (operation, torn) in [(0usize, 0usize), (1, 4), (1, 20), (2, 0), (2, 2)] {
-        let mut slot = FlashHandleSlot::new(RamFlash::new(0x3000).failing_at(operation, torn), 0x1000)
-            .unwrap_or_else(|_| panic!("the RAM flash suits the slot"));
-        assert!(slot.store(&[0x77; KEK_HANDLE_BYTES]).is_err(), "op {operation} torn {torn}");
+        let mut slot =
+            FlashHandleSlot::new(RamFlash::new(0x3000).failing_at(operation, torn), 0x1000)
+                .unwrap_or_else(|_| panic!("the RAM flash suits the slot"));
+        assert!(
+            slot.store(&[0x77; KEK_HANDLE_BYTES]).is_err(),
+            "op {operation} torn {torn}"
+        );
         let mut chip = slot.into_flash();
         chip.power_cycle();
         let mut rebooted = FlashHandleSlot::new(chip, 0x1000).unwrap_or_else(|_| panic!("suits"));

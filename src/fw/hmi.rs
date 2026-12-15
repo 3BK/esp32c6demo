@@ -17,12 +17,12 @@
 use core::sync::atomic::Ordering;
 
 use embassy_time::{Duration, Instant, Timer, with_timeout};
+use esp_hal::gpio::{Input, Level, Output};
 use esp32c6_embassy_demo::contract::{HMI_PERIOD_MS, RESET_HOLD_MS};
 use esp32c6_embassy_demo::reset::HoldTimer;
 use esp32c6_embassy_demo::status::indicator_level;
 use esp32c6_embassy_demo::vault::KeyVault as _;
 use esp32c6_embassy_demo::watchdog::Task;
-use esp_hal::gpio::{Input, Level, Output};
 
 use super::shared::Shared;
 
@@ -44,7 +44,9 @@ async fn personality_reset(shared: &Shared, button: &Input<'_>) {
             return;
         }
         if let Err(error) = store.erase_all() {
-            log::error!("Personality reset failed: erasing the store gave '{error}'; hold the button again");
+            log::error!(
+                "Personality reset failed: erasing the store gave '{error}'; hold the button again"
+            );
             shared.reset_requested.store(false, Ordering::Release);
             return;
         }
@@ -67,7 +69,11 @@ async fn personality_reset(shared: &Shared, button: &Input<'_>) {
 }
 
 #[embassy_executor::task]
-pub async fn hmi_task(shared: &'static Shared, mut indicator: Output<'static>, button: Input<'static>) {
+pub async fn hmi_task(
+    shared: &'static Shared,
+    mut indicator: Output<'static>,
+    button: Input<'static>,
+) {
     let mut timer = HoldTimer::new(RESET_HOLD_MS);
     let mut last = Instant::now();
     loop {

@@ -177,7 +177,10 @@ impl Image {
         while !rest.is_empty() {
             let (&id, tail) = rest.split_first()?;
             let (length_bytes, tail) = tail.split_at_checked(2)?;
-            let length = usize::from(u16::from_be_bytes([*length_bytes.first()?, *length_bytes.get(1)?]));
+            let length = usize::from(u16::from_be_bytes([
+                *length_bytes.first()?,
+                *length_bytes.get(1)?,
+            ]));
             let (value, tail) = tail.split_at_checked(length)?;
             if !KEY_TABLE.iter().any(|(_, known)| *known == id) {
                 return None;

@@ -34,7 +34,10 @@ async fn sntp_once(stack: Stack<'static>) -> Option<u64> {
     let mut tx = [0u8; 128];
     let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
     socket.bind(0).ok()?;
-    socket.send_to(&build_sntp_request(), IpEndpoint::new(server, 123)).await.ok()?;
+    socket
+        .send_to(&build_sntp_request(), IpEndpoint::new(server, 123))
+        .await
+        .ok()?;
     let mut answer = [0u8; SNTP_PACKET_BYTES];
     let (length, _from) = with_timeout(Duration::from_secs(5), socket.recv_from(&mut answer))
         .await
@@ -89,7 +92,10 @@ pub async fn telemetry_task(
         .await
         {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => log::warn!("HTTPS telemetry failed for tick #{tick}: {}", describe(error)),
+            Ok(Err(error)) => log::warn!(
+                "HTTPS telemetry failed for tick #{tick}: {}",
+                describe(error)
+            ),
             Err(_) => log::warn!("HTTPS telemetry timed out for tick #{tick}"),
         }
     }

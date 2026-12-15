@@ -30,9 +30,9 @@ use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use embassy_net::Stack;
 use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
-use embassy_net::Stack;
 use embassy_time::Duration;
 use esp32c6_embassy_demo::contract::DEVICE_ID;
 use esp32c6_embassy_demo::telemetry::{
@@ -100,8 +100,12 @@ pub async fn post_tick(
         .await
         .map_err(|_| HttpsError::Connect)?;
     let server_name = CString::new(parts.host).map_err(|_| HttpsError::Url)?;
-    let mut session = Session::new(tls, socket, &SessionConfig::Client(client_config(&server_name)))
-        .map_err(|_| HttpsError::Tls)?;
+    let mut session = Session::new(
+        tls,
+        socket,
+        &SessionConfig::Client(client_config(&server_name)),
+    )
+    .map_err(|_| HttpsError::Tls)?;
     let body = build_telemetry_payload(DEVICE_ID, tick);
     let mut request: Vec<u8> = Vec::new();
     request.extend_from_slice(b"POST ");
@@ -112,13 +116,19 @@ pub async fn post_tick(
     request.extend_from_slice(alloc::format!("{}", body.len()).as_bytes());
     request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
     request.extend_from_slice(body.as_bytes());
-    session.write_all(&request).await.map_err(|_| HttpsError::Io)?;
+    session
+        .write_all(&request)
+        .await
+        .map_err(|_| HttpsError::Io)?;
     // Only the status line is needed; a redirect is a failure (the collector must not redirect).
     let mut head = [0u8; 64];
     let length = session.read(&mut head).await.map_err(|_| HttpsError::Io)?;
     let status = parse_status(&head[..length]).ok_or(HttpsError::Response)?;
     let _ = session.close().await;
-    log::info!("HTTPS POST to {} (tick #{tick}) -> status {status}", redact_url(url));
+    log::info!(
+        "HTTPS POST to {} (tick #{tick}) -> status {status}",
+        redact_url(url)
+    );
     if is_success_status(status) {
         Ok(())
     } else {
@@ -135,7 +145,11 @@ pub fn parse_status(head: &[u8]) -> Option<u16> {
     if !parts.next()?.starts_with("HTTP/1.") {
         return None;
     }
-    parts.next()?.parse::<u16>().ok().filter(|code| (100..600).contains(code))
+    parts
+        .next()?
+        .parse::<u16>()
+        .ok()
+        .filter(|code| (100..600).contains(code))
 }
 
 /// Convenience for the log: the error without any URL or value.

@@ -53,7 +53,10 @@ fn req_key_003_levels_are_ordered_weakest_first() {
 fn req_key_003_levels_have_stable_spellings() {
     assert_eq!(KeyProtection::None.as_str(), "none");
     assert_eq!(KeyProtection::HwSealed.as_str(), "hw-sealed");
-    assert_eq!(KeyProtection::HardwareResident.as_str(), "hardware-resident");
+    assert_eq!(
+        KeyProtection::HardwareResident.as_str(),
+        "hardware-resident"
+    );
     for level in KeyProtection::ALL {
         assert_eq!(level.to_string(), level.as_str());
     }
@@ -94,7 +97,10 @@ fn req_key_003_a_platform_key_store_reports_one_level() {
     for level in KeyProtection::ALL {
         let store = Mock(level);
         assert_eq!(store.protection(), level);
-        assert_eq!(key_store_allows(store.protection()), level >= required_key_protection());
+        assert_eq!(
+            key_store_allows(store.protection()),
+            level >= required_key_protection()
+        );
         assert!(!store.name().is_empty());
     }
 }
@@ -108,7 +114,10 @@ fn req_key_001_enterprise_material_is_accepted_when_the_key_store_is_enough() {
         let mut vault = FakeVault::new();
         with_kek(&mut provisioning, &mut vault);
         stage_enterprise(&mut provisioning, "wpa3-enterprise");
-        assert!(commit_enterprise(&mut provisioning, &mut vault).is_ok(), "{level}");
+        assert!(
+            commit_enterprise(&mut provisioning, &mut vault).is_ok(),
+            "{level}"
+        );
         assert_eq!(provisioning.state(), ProvisioningState::Locked);
     }
 }
@@ -134,8 +143,14 @@ fn req_key_001_enterprise_material_is_refused_before_it_is_stored_in_ram() {
     for level in too_weak() {
         for (field, text) in [
             (ConfigField::Identity, IDENTITY.to_string()),
-            (ConfigField::Chain, "-----BEGIN CERTIFICATE-----\n".to_string()),
-            (ConfigField::Key, "-----BEGIN ENCRYPTED PRIVATE KEY".to_string()),
+            (
+                ConfigField::Chain,
+                "-----BEGIN CERTIFICATE-----\n".to_string(),
+            ),
+            (
+                ConfigField::Key,
+                "-----BEGIN ENCRYPTED PRIVATE KEY".to_string(),
+            ),
             (ConfigField::KeyPassphrase, pki::PASSPHRASE.to_string()),
         ] {
             let mut provisioning = Provisioning::with_key_protection(level);
@@ -156,7 +171,11 @@ fn req_key_001_kek_init_is_refused_on_a_weak_device_and_never_reaches_the_vault(
     for level in too_weak() {
         let mut provisioning = Provisioning::with_key_protection(level);
         let mut vault = FakeVault::new();
-        assert_eq!(provisioning.init_kek(&mut vault), Err(ConfigError::KeyStoreInsufficient), "{level}");
+        assert_eq!(
+            provisioning.init_kek(&mut vault),
+            Err(ConfigError::KeyStoreInsufficient),
+            "{level}"
+        );
         assert_eq!(vault.generated, 0, "{level}");
         assert!(!provisioning.kek_ready());
     }
@@ -172,7 +191,11 @@ fn req_key_001_clearing_a_value_is_always_allowed() {
             ConfigField::Key,
             ConfigField::KeyPassphrase,
         ] {
-            assert_eq!(provisioning.stage(field, b""), Ok(UpdateOutcome::Unchanged), "{field:?}");
+            assert_eq!(
+                provisioning.stage(field, b""),
+                Ok(UpdateOutcome::Unchanged),
+                "{field:?}"
+            );
         }
     }
 }
@@ -201,7 +224,10 @@ fn req_key_001_the_commit_checks_the_key_store_again() {
         let mut vault = FakeVault::new();
         stage_enterprise_best_effort(&mut provisioning, "wpa2-enterprise");
         assert!(provisioning.prepare_commit().is_err(), "{level}");
-        assert!(commit_enterprise(&mut provisioning, &mut vault).is_err(), "{level}");
+        assert!(
+            commit_enterprise(&mut provisioning, &mut vault).is_err(),
+            "{level}"
+        );
         assert_eq!(provisioning.state(), ProvisioningState::Unprovisioned);
         assert_eq!(vault.seals, 0, "{level}");
     }
@@ -236,7 +262,10 @@ fn req_key_001_a_stored_enterprise_configuration_is_trusted_only_with_a_sufficie
         };
         assert_eq!(provisioning.state(), expected, "{level}");
         assert_eq!(provisioning.key_protection(), level);
-        assert_eq!(provisioning.config().is_some(), expected == ProvisioningState::Locked);
+        assert_eq!(
+            provisioning.config().is_some(),
+            expected == ProvisioningState::Locked
+        );
     }
 }
 
@@ -270,7 +299,10 @@ fn req_key_002_personal_modes_do_not_depend_on_the_key_store() {
 fn req_key_002_a_new_state_assumes_the_weakest_level() {
     assert_eq!(Provisioning::new().key_protection(), KeyProtection::None);
     for level in KeyProtection::ALL {
-        assert_eq!(Provisioning::with_key_protection(level).key_protection(), level);
+        assert_eq!(
+            Provisioning::with_key_protection(level).key_protection(),
+            level
+        );
     }
 }
 

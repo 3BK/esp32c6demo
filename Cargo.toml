@@ -2,7 +2,7 @@
 name = "esp32c6-embassy-demo"
 version = "0.9.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.100.1"
 resolver = "3"
 description = "ESP32-C6 Embassy demo (no FreeRTOS, no ESP-IDF): write-once BLE Wi-Fi provisioning (WPA3/WPA2 personal, or enterprise EAP-TLS with a P-384 key sealed under an eFuse-rooted key-encryption key) and HTTPS telemetry"
 publish = false

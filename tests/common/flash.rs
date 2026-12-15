@@ -61,7 +61,11 @@ impl RamFlash {
 
     /// True when `needle` occurs anywhere in the chip.
     pub fn contains(&self, needle: &[u8]) -> bool {
-        !needle.is_empty() && self.data.windows(needle.len()).any(|window| window == needle)
+        !needle.is_empty()
+            && self
+                .data
+                .windows(needle.len())
+                .any(|window| window == needle)
     }
 
     fn lose_power_now(&mut self) -> bool {
@@ -97,11 +101,19 @@ impl NorFlash for RamFlash {
 
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Fault> {
         let (from, to) = (from as usize, to as usize);
-        if from % Self::ERASE_SIZE != 0 || to % Self::ERASE_SIZE != 0 || from > to || to > self.data.len() {
+        if from % Self::ERASE_SIZE != 0
+            || to % Self::ERASE_SIZE != 0
+            || from > to
+            || to > self.data.len()
+        {
             return Err(Fault);
         }
         let torn = self.lose_power_now();
-        let limit = if torn { (from + self.torn_bytes).min(to) } else { to };
+        let limit = if torn {
+            (from + self.torn_bytes).min(to)
+        } else {
+            to
+        };
         self.data[from..limit].fill(0xFF);
         if torn { Err(Fault) } else { Ok(()) }
     }
@@ -109,11 +121,18 @@ impl NorFlash for RamFlash {
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Fault> {
         let start = offset as usize;
         let end = start.checked_add(bytes.len()).ok_or(Fault)?;
-        if start % Self::WRITE_SIZE != 0 || bytes.len() % Self::WRITE_SIZE != 0 || end > self.data.len() {
+        if start % Self::WRITE_SIZE != 0
+            || bytes.len() % Self::WRITE_SIZE != 0
+            || end > self.data.len()
+        {
             return Err(Fault);
         }
         let torn = self.lose_power_now();
-        let count = if torn { self.torn_bytes.min(bytes.len()) } else { bytes.len() };
+        let count = if torn {
+            self.torn_bytes.min(bytes.len())
+        } else {
+            bytes.len()
+        };
         for (cell, byte) in self.data[start..start + count].iter_mut().zip(bytes.iter()) {
             *cell &= *byte;
         }

@@ -24,15 +24,13 @@ use core::sync::atomic::Ordering;
 use embassy_futures::select::{Either, select};
 use embassy_net::{Runner, Stack};
 use embassy_time::{Duration, Timer, with_timeout};
+use esp_radio::wifi::{AuthenticationMethodConfig, Config, WifiController, sta::StationConfig};
 use esp32c6_embassy_demo::config::{DeviceConfig, ProvisioningState};
 use esp32c6_embassy_demo::guard::Backoff;
 use esp32c6_embassy_demo::secret::SecretBytes;
 use esp32c6_embassy_demo::status::{WifiSecurity, select_security};
 use esp32c6_embassy_demo::vault::open_enterprise_key;
 use esp32c6_embassy_demo::watchdog::Task;
-use esp_radio::wifi::{
-    AuthenticationMethodConfig, Config, WifiController, sta::StationConfig,
-};
 
 use super::shared::{LinkState, Shared};
 
@@ -53,7 +51,11 @@ pub fn station_config(
 ) -> Result<Config, SetupError> {
     let security = select_security(config.mode, config.password.expose())
         .ok_or(SetupError::NoSecurityConfiguration)?;
-    let ssid = config.ssid.as_str().try_into().map_err(|_| SetupError::Ssid)?;
+    let ssid = config
+        .ssid
+        .as_str()
+        .try_into()
+        .map_err(|_| SetupError::Ssid)?;
     let station = StationConfig::default().with_ssid(ssid);
     let password = || {
         config
@@ -89,7 +91,12 @@ fn enterprise_config(
     let Some(enterprise) = config.enterprise.as_ref() else {
         return Err(SetupError::EnterpriseWithoutKey);
     };
-    let _ = (enterprise.client_certificate_pem(), enterprise.ca_pem(), key_der, suite_b_192);
+    let _ = (
+        enterprise.client_certificate_pem(),
+        enterprise.ca_pem(),
+        key_der,
+        suite_b_192,
+    );
     // Fill in with the EAP configuration type of the esp-radio release in use. Until then the
     // enterprise modes cannot start (the device reports `connecting` and the log says why), which is
     // the safe failure: it never joins an enterprise network with a weaker method.
@@ -204,7 +211,12 @@ pub async fn wifi_task(
                 let ipv4 = stack
                     .config_v4()
                     .map(|config| config.address.address().octets());
-                shared.link.lock(|link| link.set(LinkState { connected: true, ipv4 }));
+                shared.link.lock(|link| {
+                    link.set(LinkState {
+                        connected: true,
+                        ipv4,
+                    })
+                });
                 log::info!("Wi-Fi: connected");
                 // Stay here until the link drops, reporting every second.
                 loop {
@@ -212,7 +224,12 @@ pub async fn wifi_task(
                     if shared.radio_stop.load(Ordering::Acquire) {
                         break;
                     }
-                    match with_timeout(Duration::from_secs(1), controller.wait_for_disconnect_async()).await {
+                    match with_timeout(
+                        Duration::from_secs(1),
+                        controller.wait_for_disconnect_async(),
+                    )
+                    .await
+                    {
                         Ok(_) => break,
                         Err(_) => continue,
                     }
@@ -221,7 +238,10 @@ pub async fn wifi_task(
             }
             _ => {
                 let delay_ms = backoff.on_failure(Shared::uptime_ms());
-                log::warn!("Wi-Fi: connect failed; next attempt in {} s", delay_ms / 1000);
+                log::warn!(
+                    "Wi-Fi: connect failed; next attempt in {} s",
+                    delay_ms / 1000
+                );
                 shared.link.lock(Cell::take);
             }
         }

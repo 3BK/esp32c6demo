@@ -153,7 +153,11 @@ impl KeyVault for FakeVault {
         self.fill(&mut iv);
         self.ivs.push(iv);
         let stream = Self::keystream(&kek, &iv, plaintext.len());
-        let mut ciphertext: Vec<u8> = plaintext.iter().zip(stream.iter()).map(|(p, k)| p ^ k).collect();
+        let mut ciphertext: Vec<u8> = plaintext
+            .iter()
+            .zip(stream.iter())
+            .map(|(p, k)| p ^ k)
+            .collect();
         let tag = Self::tag(&kek, &iv, &ciphertext);
         if self.corrupt_next_seal {
             self.corrupt_next_seal = false;
@@ -183,7 +187,11 @@ impl KeyVault for FakeVault {
             return Err(VaultError::Authentication);
         }
         let stream = Self::keystream(&kek, iv, ciphertext.len());
-        let plain: Vec<u8> = ciphertext.iter().zip(stream.iter()).map(|(c, k)| c ^ k).collect();
+        let plain: Vec<u8> = ciphertext
+            .iter()
+            .zip(stream.iter())
+            .map(|(c, k)| c ^ k)
+            .collect();
         Ok(SecretBytes::from_slice(&plain))
     }
 }

@@ -66,11 +66,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(
-        prov: Provisioning,
-        vault: FwVault,
-        store: ConfigStore<FlashHandle>,
-    ) -> Self {
+    pub fn new(prov: Provisioning, vault: FwVault, store: ConfigStore<FlashHandle>) -> Self {
         Self {
             prov: Mutex::new(prov),
             vault: Mutex::new(vault),
@@ -100,7 +96,8 @@ impl Shared {
     /// `task` is alive.
     pub fn beat(&self, task: Task) {
         let now = Self::uptime_ms();
-        self.liveness.lock(|liveness| liveness.borrow_mut().beat(task, now));
+        self.liveness
+            .lock(|liveness| liveness.borrow_mut().beat(task, now));
     }
 
     /// The supervisor's verdict now.
@@ -139,7 +136,11 @@ impl Shared {
 
     /// Called from `Drop` of a [`ConnectionScope`]: no await, no lock.
     fn connection_ended(&self, secure: bool) {
-        let counter = if secure { &self.ended_secure } else { &self.ended_insecure };
+        let counter = if secure {
+            &self.ended_secure
+        } else {
+            &self.ended_insecure
+        };
         counter.fetch_add(1, Ordering::AcqRel);
         self.connection_ended.signal(());
     }

@@ -32,12 +32,12 @@ use core::fmt;
 use crate::contract::{
     ATT_APP_CERT_NOT_P384, ATT_APP_CERT_SIGNATURE, ATT_APP_CHAIN_INVALID, ATT_APP_CHAIN_ORDER,
     ATT_APP_CHAIN_TOO_LARGE, ATT_APP_CHAIN_TOO_SHORT, ATT_APP_CONTROL_CHARACTER,
-    ATT_APP_CREDENTIAL_MIX, ATT_APP_IDENTITY_INVALID, ATT_APP_INCOMPLETE, ATT_APP_KEY_INVALID,
-    ATT_APP_KEK_EXISTS, ATT_APP_KEY_CERT_MISMATCH, ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION,
-    ATT_APP_KEY_TOO_LARGE, ATT_APP_KEYSTORE_INSUFFICIENT, ATT_APP_MODE_INVALID, ATT_APP_VAULT,
-    ATT_APP_NOT_UTF8, ATT_APP_PASSPHRASE_CHARACTERS, ATT_APP_PASSPHRASE_LENGTH,
-    ATT_APP_PEM_FORMAT, ATT_APP_SSID_TOO_LONG, ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS,
-    ATT_APP_URL_INVALID_CHARACTER, ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG,
+    ATT_APP_CREDENTIAL_MIX, ATT_APP_IDENTITY_INVALID, ATT_APP_INCOMPLETE, ATT_APP_KEK_EXISTS,
+    ATT_APP_KEY_CERT_MISMATCH, ATT_APP_KEY_INVALID, ATT_APP_KEY_PASSPHRASE, ATT_APP_KEY_PROTECTION,
+    ATT_APP_KEY_TOO_LARGE, ATT_APP_KEYSTORE_INSUFFICIENT, ATT_APP_MODE_INVALID, ATT_APP_NOT_UTF8,
+    ATT_APP_PASSPHRASE_CHARACTERS, ATT_APP_PASSPHRASE_LENGTH, ATT_APP_PEM_FORMAT,
+    ATT_APP_SSID_TOO_LONG, ATT_APP_URL_AUTHORITY, ATT_APP_URL_CREDENTIALS,
+    ATT_APP_URL_INVALID_CHARACTER, ATT_APP_URL_SCHEME, ATT_APP_URL_TOO_LONG, ATT_APP_VAULT,
     ATT_APP_WPA3_PASSPHRASE, ATT_INVALID_VALUE_LENGTH, ATT_WRITE_NOT_PERMITTED, COMMIT_COMMAND,
     MAX_ENT_CHAIN_BYTES, MAX_ENT_KEY_BYTES, MAX_PASSPHRASE_BYTES, MAX_SSID_BYTES, MAX_URL_BYTES,
     MAX_WRITE_BYTES, MIN_PASSPHRASE_BYTES, MODE_WPA2, MODE_WPA2_ENTERPRISE, MODE_WPA3,
@@ -763,11 +763,20 @@ impl fmt::Debug for Provisioning {
             .field("staged_mode", &self.staged.mode)
             .field("staged_telemetry_url", &self.staged.telemetry_url.is_some())
             .field("staged_identity", &self.staged.identity.is_some())
-            .field("staged_chain_bytes", &self.staged.chain_pem.as_ref().map(String::len))
-            .field("staged_key_bytes", &self.staged.key_pem.as_ref().map(SecretString::len))
+            .field(
+                "staged_chain_bytes",
+                &self.staged.chain_pem.as_ref().map(String::len),
+            )
+            .field(
+                "staged_key_bytes",
+                &self.staged.key_pem.as_ref().map(SecretString::len),
+            )
             .field("key_protection", &self.key_protection)
             .field("kek_ready", &self.kek_ready)
-            .field("staged_key_passphrase", &self.staged.key_passphrase.is_some())
+            .field(
+                "staged_key_passphrase",
+                &self.staged.key_passphrase.is_some(),
+            )
             .field("committed", &self.committed)
             .finish()
     }
@@ -777,10 +786,7 @@ fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-fn set_secret_slot(
-    slot: &mut Option<SecretString>,
-    value: Option<SecretString>,
-) -> UpdateOutcome {
+fn set_secret_slot(slot: &mut Option<SecretString>, value: Option<SecretString>) -> UpdateOutcome {
     if *slot == value {
         UpdateOutcome::Unchanged
     } else {

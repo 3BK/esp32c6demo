@@ -233,7 +233,6 @@ impl<R: RootKey, S: HandleSlot, E: Entropy> KeyVault for HmacVault<R, S, E> {
     }
 }
 
-
 /// First word of the handle sector ("E6KH").
 pub const SLOT_MAGIC: u32 = 0x4536_4B48;
 /// Written last: a sector whose marker is not this value holds no handle (power loss while writing).
@@ -303,7 +302,10 @@ impl<F: NorFlash> HandleSlot for FlashHandleSlot<F> {
             .write(self.base, &body)
             .map_err(|_| VaultError::Failed)?;
         self.flash
-            .write(self.base + (SLOT_BYTES as u32) - 4, &SLOT_MARKER.to_be_bytes())
+            .write(
+                self.base + (SLOT_BYTES as u32) - 4,
+                &SLOT_MARKER.to_be_bytes(),
+            )
             .map_err(|_| VaultError::Failed)?;
         if self.load()? == Some(*handle) {
             Ok(())

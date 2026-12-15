@@ -221,17 +221,30 @@ pub fn parse_record(record: &[u8]) -> Result<ParsedRecord<'_>, RecordError> {
     let iv_end = HEADER_BYTES + VAULT_IV_BYTES;
     let length_end = iv_end + 2;
     let mut iv = [0u8; VAULT_IV_BYTES];
-    iv.copy_from_slice(record.get(HEADER_BYTES..iv_end).ok_or(RecordError::TooShort)?);
-    let length_bytes = record.get(iv_end..length_end).ok_or(RecordError::TooShort)?;
+    iv.copy_from_slice(
+        record
+            .get(HEADER_BYTES..iv_end)
+            .ok_or(RecordError::TooShort)?,
+    );
+    let length_bytes = record
+        .get(iv_end..length_end)
+        .ok_or(RecordError::TooShort)?;
     let length = usize::from(u16::from_be_bytes([length_bytes[0], length_bytes[1]]));
-    if length < 4 || length > MAX_SEALED_DER_BYTES + 3 || record.len() != length_end + length + VAULT_TAG_BYTES {
+    if length < 4
+        || length > MAX_SEALED_DER_BYTES + 3
+        || record.len() != length_end + length + VAULT_TAG_BYTES
+    {
         return Err(RecordError::Length);
     }
     let ciphertext = record
         .get(length_end..length_end + length)
         .ok_or(RecordError::Length)?;
     let mut tag = [0u8; VAULT_TAG_BYTES];
-    tag.copy_from_slice(record.get(length_end + length..).ok_or(RecordError::Length)?);
+    tag.copy_from_slice(
+        record
+            .get(length_end + length..)
+            .ok_or(RecordError::Length)?,
+    );
     Ok(ParsedRecord {
         iv,
         ciphertext,
@@ -259,7 +272,10 @@ fn decode_plaintext(plaintext: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let (length_bytes, der) = rest.split_at_checked(2)?;
-    let length = usize::from(u16::from_be_bytes([*length_bytes.first()?, *length_bytes.get(1)?]));
+    let length = usize::from(u16::from_be_bytes([
+        *length_bytes.first()?,
+        *length_bytes.get(1)?,
+    ]));
     if length == 0 || length > MAX_SEALED_DER_BYTES || der.len() != length {
         return None;
     }
@@ -386,14 +402,16 @@ pub fn seal_decrypted_key(
         }
     }
     let plaintext = encode_plaintext(der.as_slice()).ok_or(refused(ConfigError::KeyInvalid))?;
-    let sealed = vault.seal(plaintext.as_slice()).map_err(|error| SealFailure {
-        error: match error {
-            VaultError::KekMissing => ConfigError::Incomplete,
-            _ => ConfigError::Vault,
-        },
-        // Unavailable and KekMissing happen before any encryption; anything else may have run it.
-        kek_consumed: !matches!(error, VaultError::Unavailable | VaultError::KekMissing),
-    })?;
+    let sealed = vault
+        .seal(plaintext.as_slice())
+        .map_err(|error| SealFailure {
+            error: match error {
+                VaultError::KekMissing => ConfigError::Incomplete,
+                _ => ConfigError::Vault,
+            },
+            // Unavailable and KekMissing happen before any encryption; anything else may have run it.
+            kek_consumed: !matches!(error, VaultError::Unavailable | VaultError::KekMissing),
+        })?;
     let consumed = |error: ConfigError| SealFailure {
         error,
         kek_consumed: true,

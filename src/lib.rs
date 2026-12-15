@@ -31,11 +31,11 @@
 
 extern crate alloc;
 
+pub mod clock;
 pub mod config;
 pub mod contract;
 pub mod der;
 pub mod enterprise;
-pub mod clock;
 pub mod gatt;
 pub mod guard;
 pub mod hmac_vault;
