@@ -59,7 +59,7 @@ opt-level = "s"   # esp-hal and the radio drivers do not work at opt-level 0
 ## Library (host tests and firmware). Both are `no_std`.
 [dependencies]
 embedded-storage = "0.3"
-aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }   # resolved 0.10.3
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }   # resolved 0.11.3
 
 ## Firmware only: bare metal, RISC-V, no ESP-IDF.
 [target.'cfg(target_os = "none")'.dependencies]
