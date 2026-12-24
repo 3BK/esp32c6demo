@@ -259,7 +259,7 @@ jobs:
           ELF="target/${FIRMWARE_TARGET}/release/esp32c6-embassy-demo"
           cp "$ELF" dist/esp32c6-embassy-demo.elf
           # UNVERIFIED flags (espflash 4.x save-image): the merged image at offset 0x0 with the project's partition table.
-          espflash save-image --chip esp32c6 --merge --partition-table partitions.csv "$ELF" dist/esp32c6-embassy-demo-merged-0x0.bin
+          espflash save-image --chip esp32c6 --merge --flash-size 8mb --partition-table partitions.csv --partition-table-offset 0x8000 "$ELF" dist/esp32c6-embassy-demo-merged-0x0.bin
           cp Cargo.lock dist/Cargo.lock
           cp partitions.csv dist/partitions.csv
           {
